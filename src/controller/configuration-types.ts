@@ -22,6 +22,9 @@ export interface RepositoryConfigurationOperation {
     planId: string;
     signal?: AbortSignal;
 }
+export interface ApplyRepositoryConfiguration extends RepositoryConfigurationOperation {
+    expectedRevision?: number;
+}
 export interface RepositoryConfigurationView {
     planId: string;
     operationId: string;
@@ -29,7 +32,12 @@ export interface RepositoryConfigurationView {
     targetId: string;
     revision: number;
     phase: 'PREVIEWING' | 'PREVIEWED' | 'APPLYING' | 'PARTIAL' | 'CONFIRMED' | 'REFUSED' | 'UNKNOWN' | 'CANCELLED';
+    workInterrupted?: true;
+    /** An earlier interrupted plan can recheck its confirmed prefix before applying the remainder. */
+    reconcileRemaining?: true;
     plan: ConfigurationPlan | null;
+    /** Exact owner input for a read-only retry when no preview was produced. */
+    retainedRequest?: { sourceId: string; target: ConfigurationTarget; profile: ConfigurationProfile };
     steps: readonly {
         journalId: string;
         revision: number;
@@ -79,10 +87,6 @@ export interface RepositoryConfigurationAudit {
     complete: boolean;
     unknowns: readonly string[];
 }
-export function isRepositoryGuidanceBranch(branch: unknown): branch is string {
-    return typeof branch === 'string' && branch.length > 0 && branch.length <= 1024;
-}
-
 export interface RepositoryConfigurationGuidance {
     targetId: string;
     branch: string;

@@ -1,9 +1,10 @@
 import fs from 'node:fs/promises';
-import { constants, type Stats } from 'node:fs';
+import { constants, type BigIntStats, type Stats } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { inside, privateDirectory } from './ownership.js';
+import { ProjectDirectoryUnavailable, type ProjectSourceIdentity } from '../shared/project-directory.js';
 import { validateManifest } from './capture.js';
 import type { NativeIdentity, InputOptions } from './interaction-types.js';
 import { isSha256, sha256, jsonSha256 } from '../shared/digest.js';
@@ -26,6 +27,10 @@ interface FileReference {
     start: number;
     end: number;
     path: string;
+}
+/** The leading double slash sends a literal slash, including after indentation. */
+export function unescapeLeadingSlash(text: string) {
+    return text.trimStart().startsWith('//') ? text.replace('//', '/') : text;
 }
 /** Host text only. Offsets refer to the exact submitted text, before @@ escaping. */
 export function parseFileReferences(raw: string): {
@@ -71,7 +76,7 @@ export function parseFileReferences(raw: string): {
             throw new Error('Too many file references');
     }
     text += raw.slice(offset);
-    return { references, text: text.trimStart().startsWith('//') ? text.replace('//', '/') : text };
+    return { references, text: unescapeLeadingSlash(text) };
 }
 interface Identity {
     dev: number;
@@ -81,11 +86,12 @@ interface Identity {
     ctimeMs: number;
 }
 const identity = (s: Stats): Identity => ({ dev: s.dev, ino: s.ino, size: s.size, mtimeMs: s.mtimeMs, ctimeMs: s.ctimeMs });
-const same = (a: Stats, b: Stats, file = false) => a.dev === b.dev && a.ino === b.ino && a.mode === b.mode &&
+const same = (a: Stats | BigIntStats, b: Stats | BigIntStats, file = false) => a.dev === b.dev && a.ino === b.ino && a.mode === b.mode &&
     (!file || a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs && a.nlink === b.nlink);
 interface ProjectReadScope {
     root: string;
     privateRoot: string;
+    directory?: ProjectSourceIdentity;
 }
 /** Qualified stable admitted source, not atomic containment against a hostile OS operator. */
 async function sourceChain(scope: ProjectReadScope, relative: string, signal?: AbortSignal) {
@@ -107,11 +113,16 @@ async function sourceChain(scope: ProjectReadScope, relative: string, signal?: A
     }
     const chain: {
         path: string;
-        stat: Stats;
+        stat: Stats | BigIntStats;
     }[] = [];
     for (const file of paths) {
         checkAbort(signal);
-        const stat = await fs.lstat(file);
+        // Compare the ancestor actually used for this read, even if the original
+        // directory is back in place by the time the editor draft is acknowledged.
+        const expected = file === scope.root && scope.directory;
+        const stat = expected ? await fs.lstat(file, { bigint: true }) : await fs.lstat(file);
+        if (expected && (!stat.isDirectory() || stat.dev !== expected.dev || stat.ino !== expected.ino))
+            throw new ProjectDirectoryUnavailable();
         if (stat.isSymbolicLink() || (file !== target && !stat.isDirectory()))
             throw new Error('File context refuses symlink or non-directory components');
         chain.push({ path: file, stat });
@@ -121,7 +132,7 @@ async function sourceChain(scope: ProjectReadScope, relative: string, signal?: A
 async function stable(chain: Awaited<ReturnType<typeof sourceChain>>, signal?: AbortSignal) {
     for (const item of chain) {
         checkAbort(signal);
-        const now = await fs.lstat(item.path);
+        const now = typeof item.stat.dev === 'bigint' ? await fs.lstat(item.path, { bigint: true }) : await fs.lstat(item.path);
         if (now.isSymbolicLink() || !same(item.stat, now, item.path === chain.at(-1)?.path && item.stat.isFile()))
             throw new Error('File context source changed during capture');
     }
@@ -141,7 +152,7 @@ function decode(bytes: Buffer): string {
 async function readText(scope: ProjectReadScope, relative: string, signal?: AbortSignal) {
     const chain = await sourceChain(scope, relative, signal), leaf = chain.at(-1)!;
     if (!leaf.stat.isFile() || leaf.stat.nlink !== 1 || leaf.stat.size > FILE_BYTES)
-        throw new Error('File context requires a single-link regular text file of at most256KiB');
+        throw new Error('File context requires a single-link regular text file of at most 256 KiB');
     const handle = await fs.open(leaf.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
         const opened = await handle.stat();
@@ -187,12 +198,12 @@ export async function listContextPaths(scope: ProjectReadScope, prefix: string, 
         while (true) {
             checkAbort(signal);
             if (performance.now() - started > 100)
-                throw new Error('File completion reached its100ms work bound; narrow the path');
+                throw new Error('File completion reached its 100 ms limit. Enter a more specific path.');
             const entry = await handle.read();
             if (!entry)
                 break;
             if (++count > 2048)
-                throw new Error('File completion directory exceeds2048 entries; narrow the project');
+                throw new Error('File completion directory exceeds 2,048 entries. Choose a smaller directory.');
             if (entry.name.startsWith('.') || !entry.name.startsWith(fragment))
                 continue;
             const name = directory ? directory + '/' + entry.name : entry.name;
@@ -256,12 +267,12 @@ export async function captureInputContext(input: {
 }): Promise<ContextReceipt> {
     const options = structuredClone(input.options), raw = options.text;
     if (!raw.trim() || Buffer.byteLength(raw) > 512 * 1024 || options.attachments?.length)
-        throw new Error('Submit at most512KiB of text; binary attachments are unsupported');
+        throw new Error('Submit nonempty text up to 512 KiB. Binary attachments are unsupported.');
     const parsed = parseFileReferences(raw), names = [...new Set(parsed.references.map(ref => ref.path))];
     if (names.length && !input.scope)
         throw new Error('Select a registered project before including @files');
     if (names.length > 16)
-        throw new Error('File context exceeds16 distinct files');
+        throw new Error('File context accepts at most 16 distinct files');
     const operationId = randomUUID(), files: CapturedFile[] = [], operation = path.join(input.stateRoot, 'input-context', operationId);
     let staged = false;
     const capture = async (name: string, optional = false) => {
@@ -278,7 +289,7 @@ export async function captureInputContext(input: {
             throw error;
         }
         if (files.length >= 16 || files.reduce((sum, file) => sum + file.bytes, 0) + read.bytes.length > TOTAL_BYTES)
-            throw new Error('File context exceeds16 files or1MiB aggregate');
+            throw new Error('File context exceeds 16 files or 1 MiB in total');
         if (!staged) {
             await privateDirectory(input.stateRoot);
             await privateDirectory(path.dirname(operation));
@@ -346,15 +357,16 @@ export interface PreparedContextComparison {
     }[];
 }
 /** Synchronous binding recheck after awaited artifact reads; callers own native registration checks. */
-export function assertCapturedInputRun(store: import('./store.js').Store, inputId: string, identity: NativeIdentity, kind: 'initial' | 'live',
+export function assertCapturedInputRun(store: import('./store.js').Store, inputId: string, identity: NativeIdentity, kind: 'initial' | 'live' | 'role-continuation',
     prepared?: PreparedContextComparison) {
     const row = store.one('SELECT * FROM conversation_inputs WHERE id=?', inputId), run = store.one('SELECT * FROM runs WHERE id=?', identity.runId);
     const conversation = store.one('SELECT * FROM conversations WHERE id=?', identity.conversationId);
     const state = store.one('SELECT * FROM conversation_state WHERE conversation=?', identity.conversationId);
     const work = store.one('SELECT * FROM works WHERE id=?', identity.workId);
     const data = run && JSON.parse(run.data);
-    let inputOwnerMatches = data?.conversation === identity.conversationId && data?.initialInputId === identity.initialInputId;
-    if (kind === 'live' && identity.launchId !== null && data?.kind === 'governed-role') {
+    let inputOwnerMatches = kind !== 'role-continuation' &&
+        data?.conversation === identity.conversationId && data?.initialInputId === identity.initialInputId;
+    if (kind !== 'initial' && identity.launchId !== null && data?.kind === 'governed-role') {
         // Role allocation binds its conversation through the launch and original input,
         // rather than the ordinary conversation run's data fields.
         const launch = store.one('SELECT * FROM role_launches WHERE id=?', identity.launchId);
@@ -372,7 +384,8 @@ export function assertCapturedInputRun(store: import('./store.js').Store, inputI
         (row.work !== null && row.work !== identity.workId) || state.work !== identity.workId || JSON.parse(state.data).runId !== run.id ||
         run.work !== work.id || run.epoch !== work.epoch || run.generation !== work.generation || work.project !== conversation.project ||
         !inputOwnerMatches ||
-        (kind === 'initial' ? row.id !== identity.initialInputId || row.state !== 'INITIAL_RESERVED' : row.state !== 'QUEUED'))
+        (kind === 'initial' ? row.id !== identity.initialInputId || row.state !== 'INITIAL_RESERVED'
+            : row.state !== (kind === 'live' ? 'QUEUED' : 'CONSUMED')))
         throw new Error('Captured input run identity or generation changed; explicit reconciliation required');
     if (store.one('SELECT conversation FROM sources WHERE id=?', row.source)?.conversation !== row.conversation)
         throw new Error('Captured input source identity changed');
@@ -383,44 +396,38 @@ export function assertCapturedInputRun(store: import('./store.js').Store, inputI
     return { row, run, data };
 }
 /** Pure persisted source/manifest binding. Physical artifact reads remain in preparation. */
-export function inspectCapturedInputSource(store: import('./store.js').Store, inputId: string, dispatch?: {
+export function inspectCapturedInputSource(store: import('./store.js').Store, inputId: string, scope?: {
     identity: NativeIdentity;
     kind: 'initial' | 'live';
-}) {
+} | { kind: 'historical'; projectId: string | null }) {
     const row = store.one('SELECT i.*,s.raw AS source_raw,s.origin AS source_origin FROM conversation_inputs i JOIN sources s ON s.id=i.source WHERE i.id=?',
         inputId);
     if (!row)
         throw new Error('Captured input unavailable');
-    if (dispatch)
-        assertCapturedInputRun(store, inputId, dispatch.identity, dispatch.kind);
+    if (scope && scope.kind !== 'historical')
+        assertCapturedInputRun(store, inputId, scope.identity, scope.kind);
     const data = JSON.parse(row.data), origin = JSON.parse(row.source_origin), value = data.context as InputContextManifest | undefined;
     if (!value) {
         if (origin.context)
             throw new Error('Captured input provenance missing');
         return { row, data, origin, value };
     }
+    const project = scope?.kind === 'historical' ? scope.projectId
+        : store.one('SELECT project FROM conversations WHERE id=?', row.conversation)?.project;
     if (!sameJson(origin.context, value) || value.format !== 'gitjig-input-context-1' || !isUuid(value.operationId) ||
         value.inputId !== row.id || value.sourceId !== row.source || value.conversationId !== row.conversation ||
         !Number.isSafeInteger(value.submissionGeneration) || value.submissionGeneration < 0 ||
         !isSha256(value.rawSha256) || value.rawSha256 !== sha256(row.source_raw) || !isSha256(value.textSha256) || value.textSha256 !== sha256(row.text) ||
         !Array.isArray(value.files) || value.files.length > 16 || !Array.isArray(value.references) ||
         !sameJson(parseFileReferences(row.source_raw).references, value.references) || parseFileReferences(row.source_raw).text !== row.text ||
-        store.one('SELECT project FROM conversations WHERE id=?', row.conversation)?.project !== value.projectId ||
+        project !== value.projectId ||
         (value.projectId === null ? value.sourceRoot !== null : store.one('SELECT root FROM projects WHERE id=?', value.projectId)?.root !== value.sourceRoot))
         throw new Error('Invalid captured input provenance');
     return { row, data, origin, value };
 }
 
-/** Validates persisted controller provenance and immutable bytes. No live source reads or Store writes. */
-export async function prepareCapturedInput(store: import('./store.js').Store, stateRoot: string, inputId: string, dispatch?: {
-    identity: NativeIdentity;
-    kind: 'initial' | 'live';
-}): Promise<{
-    text: string;
-    comparison?: PreparedContextComparison;
-}> {
-    const { row, value } = inspectCapturedInputSource(store, inputId, dispatch);
-    if (!value) return { text: row.text };
+/** Read the immutable files of a manifest verified by inspectCapturedInputSource. */
+export async function readCapturedFiles(stateRoot: string, value: InputContextManifest) {
     const operation = path.join(stateRoot, 'input-context', value.operationId);
     if (value.files.length)
         for (const directory of [stateRoot, path.dirname(operation), operation]) {
@@ -465,6 +472,45 @@ export async function prepareCapturedInput(store: import('./store.js').Store, st
     }
     if (value.references.some(ref => !seen.has(ref.path)))
         throw new Error('Captured reference has no file');
+    return files;
+}
+
+/** Authenticate each submitted artifact before sharing identical bytes within one audience. */
+export async function readSubmittedFiles(stateRoot: string, manifests: readonly (InputContextManifest | undefined)[],
+    maximumBytes: number, overflow: () => Error) {
+    const distinct = new Map<string, { path: string; text: string; inputIds: string[] }>();
+    let bytes = 0;
+    for (const manifest of manifests) {
+        if (!manifest) continue;
+        const files = await readCapturedFiles(stateRoot, manifest).catch(cause => {
+            throw Error(`Cannot verify submitted files for owner input ${manifest.inputId}. Preserve the original input and its stored files for investigation.`, { cause });
+        });
+        for (const file of files) {
+            // Check every artifact, but send identical paths and contents just once.
+            const key = jsonSha256([file.path, file.text]);
+            const existing = distinct.get(key);
+            if (existing) existing.inputIds.push(manifest.inputId);
+            else {
+                bytes += Buffer.byteLength(file.text);
+                if (bytes > maximumBytes) throw overflow();
+                distinct.set(key, { ...file, inputIds: [manifest.inputId] });
+            }
+        }
+    }
+    return distinct.size ? [...distinct.values()] : undefined;
+}
+
+/** Validates persisted controller provenance and immutable bytes. No live source reads or Store writes. */
+export async function prepareCapturedInput(store: import('./store.js').Store, stateRoot: string, inputId: string, dispatch?: {
+    identity: NativeIdentity;
+    kind: 'initial' | 'live';
+}): Promise<{
+    text: string;
+    comparison?: PreparedContextComparison;
+}> {
+    const { row, value } = inspectCapturedInputSource(store, inputId, dispatch);
+    if (!value) return { text: row.text };
+    const files = await readCapturedFiles(stateRoot, value);
     let comparison: PreparedContextComparison | undefined;
     if (dispatch) {
         const bound = assertCapturedInputRun(store, inputId, dispatch.identity, dispatch.kind);

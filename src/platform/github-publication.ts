@@ -1,6 +1,6 @@
 import { createNativePublicOwnerCapabilityObserver } from './github-capability.js';
-import { nextGitHubPage } from './github-read-client.js';
-import { hostedOperationSignal, hostedPreflightFreshnessMs, nativeJsonTransport, type NativeJsonTransport, type ReadLimits, type ReadResponse } from './github-transport.js';
+import { gitHubPagination } from './github-read-client.js';
+import { checkGitHubRead, resolveReadLimits, hostedOperationSignal, hostedPreflightFreshnessMs, nativeJsonTransport, type NativeJsonTransport, type ReadLimits, type ReadResponse } from './github-transport.js';
 import { acceptanceContextResources, type CreatedAcceptanceContext } from './hosted-context.js';
 import { sha256, jsonSha256 } from '../shared/digest.js';
 export type PublicationAction = {
@@ -244,7 +244,7 @@ export function openGitHubPublication(options?: {
 }) {
     if (!options)
         throw Error('HOSTED_PUBLICATION_DISABLED: explicit captured owner credential required');
-    const limits = publicationLimits({ requestTimeoutMs: 10000, ...options.limits });
+    const limits = publicationLimits(options.limits);
     return publicationFacade(new FinitePublisher('https://api.github.com', nativeJsonTransport(options.token, limits), limits, true));
 }
 /** Internal owned counterpart of the exact normal profile, never a CLI origin option. */
@@ -257,7 +257,7 @@ export function createOwnedPublicOwnerPublicationClient(options: {
     if (origin.protocol !== 'http:' || origin.hostname !== '127.0.0.1' || !origin.port || origin.pathname !== '/' || origin.search || origin.hash ||
         origin.username || origin.password)
         throw Error('Owned public-owner fixture required');
-    const limits = publicationLimits(options.limits), native = nativeJsonTransport(options.token, limits);
+    const limits = publicationLimits({ requestTimeoutMs: 1000, ...options.limits }), native = nativeJsonTransport(options.token, limits);
     return publicationFacade(new FinitePublisher('https://api.github.com', (url, request, signal) => {
         if (url.origin !== 'https://api.github.com')
             throw Error('Canonical public-owner endpoint changed');
@@ -292,7 +292,7 @@ export function openDisabledPublicationClient(options: {
     token: string;
     limits?: Partial<ReadLimits>;
 }) {
-    const limits = publicationLimits({ requestTimeoutMs: 10000, ...options.limits });
+    const limits = publicationLimits(options.limits);
     const client = new FinitePublisher('https://api.github.com', nativeJsonTransport(options.token, limits), limits);
     const disabled = (): never => { throw Error('HOSTED_PUBLICATION_DISABLED: authorized same-credential capability acceptance is unavailable'); };
     return {
@@ -317,24 +317,14 @@ export function createOwnedPublicationFixture(options: {
     if (origin.protocol !== 'http:' || origin.hostname !== '127.0.0.1' || !origin.port || origin.username || origin.password ||
         origin.pathname !== '/' || origin.search || origin.hash)
         throw Error('Owned loopback fixture required');
-    const limits = publicationLimits(options.limits);
+    const limits = publicationLimits({ requestTimeoutMs: 1000, ...options.limits });
     return new FinitePublisher(origin.origin, nativeJsonTransport(options.token, limits), limits);
 }
 function publicationLimits(input?: Partial<ReadLimits>): ReadLimits {
-    const limits: ReadLimits = {
-        requestTimeoutMs: 1000, responseBytes: 1024 * 1024, pages: 100, collectionBytes: 8 * 1024 * 1024,
-        collectionItems: 10000, ...input
-    };
-    const max: ReadLimits = {
-        requestTimeoutMs: 120000, responseBytes: 16 * 1024 * 1024, pages: 1000, collectionBytes: 64 * 1024 * 1024,
-        collectionItems: 100000
-    };
-    if (Object.keys(limits).some(k => !Object.hasOwn(max, k)))
-        throw Error('Unsupported publication limit');
-    for (const key of Object.keys(max) as (keyof ReadLimits)[])
-        if (!Number.isSafeInteger(limits[key]) || limits[key] < 1 || limits[key] > max[key])
-            throw Error('Finite publication limits required');
-    return limits;
+    return resolveReadLimits(input, {
+        unsupported: 'Unsupported publication limit',
+        invalid: 'Finite publication limits required'
+    });
 }
 class FinitePublisher {
     readonly #publicOwner: boolean;
@@ -343,6 +333,7 @@ class FinitePublisher {
         publicOwner = false) { this.#publicOwner = publicOwner; }
     private async get(route: string, receipts: PublicationResponseReceipt[], signal: AbortSignal): Promise<unknown> {
         const result = await this.start(new URL(route, this.origin), { method: 'GET' }, signal).response;
+        checkGitHubRead(signal);
         receipts.push(receipt(route, result));
         if (result.status !== 200)
             throw Error('Publication identity/readback unavailable');
@@ -411,8 +402,7 @@ class FinitePublisher {
         const captured = structuredClone(input), sealed = carrier(captured), preflight: PublicationResponseReceipt[] = [];
         signal = hostedOperationSignal(signal);
         await this.preflight(captured, preflight, signal);
-        if (signal.aborted)
-            throw Error('Publication preparation cancelled');
+        checkGitHubRead(signal);
         const handle: PreparedPublication = Object.freeze({
             operationId: captured.operationId, actionKind: captured.action.kind,
             targetDigest: jsonSha256(captured.target), payloadHash: sha256(sealed.bytes), payloadBytes: sealed.bytes.length,
@@ -553,6 +543,7 @@ class FinitePublisher {
                 ? repo + `/issues/${a.parent.number}/comments?per_page=100&page=1`
                 : repo + (a.kind === 'create-issue' ? '/issues' : '/pulls') + '?state=all&per_page=100&page=1';
             const initial = new URL(route, this.origin);
+            const nextPage = gitHubPagination(initial);
             let current: URL | null = initial, bytes = 0, items = 0, pages = 0;
             const candidates: unknown[] = [], ids = new Set<number>();
             while (current) {
@@ -578,7 +569,7 @@ class FinitePublisher {
                     if (typeof entry.body === 'string' && entry.body.includes(`${markerPrefix} ${operationId} -->`))
                         candidates.push(value);
                 }
-                current = nextGitHubPage(r.link, current, initial);
+                current = nextPage(r.link, current);
             }
             complete = true;
             if (candidates.length > 2)

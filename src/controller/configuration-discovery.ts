@@ -1,4 +1,5 @@
 import type { RepositoryConfigurationView } from './configuration-types.js';
+import { isPageSize } from '../shared/values.js';
 import type { Store } from './store.js';
 import { validateRepositoryConfigurationTarget } from '../platform/configuration-session.js';
 const targetFamily = "json_extract(data,'$.kind') IN ('github-configuration','native-repository-configuration')";
@@ -11,7 +12,7 @@ export interface ConfigurationDiscoveryOptions {
 }
 function scope(store: Store, kind: 'targets' | 'plans', options: ConfigurationDiscoveryOptions) {
     const allowed = kind === 'targets' ? ['limit', 'before'] : ['limit', 'before', 'targetId'], limit = options.limit ?? 50;
-    if (Object.keys(options).some(k => !allowed.includes(k)) || !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+    if (Object.keys(options).some(k => !allowed.includes(k)) || !isPageSize(limit))
         throw Error('Repository discovery requires a limit from 1 to 100 and supported options');
     const table = kind === 'targets' ? 'effect_targets' : 'effect_operations',
         family = kind === 'targets' ? targetFamily : operationFamily,
@@ -78,10 +79,13 @@ type PlanRow = {
     nextAction: string | null;
 };
 function planEntry(store: Store, row: PlanRow) {
-    const target = store.one(`SELECT project,substr(data,1,16385) AS data FROM effect_targets WHERE id=? AND ${targetFamily}`, row.target);
+    const target = store.one(`SELECT project,substr(data,1,16385) AS data FROM effect_targets
+        WHERE id=? AND CASE WHEN json_valid(data) THEN ${targetFamily} ELSE 0 END`, row.target);
     const identity = target ? targetView(target.data, target.project) : { state: 'UNAVAILABLE' as const, reason: 'Original configuration target unavailable' };
     const base = { planId: row.id, workId: row.work, targetId: row.target };
-    const work = store.one("SELECT w.project,json_extract(w.data,'$.kind') AS kind,json_extract(w.data,'$.operationId') AS operationId,json_extract(s.origin,'$.kind') AS sourceKind,json_extract(s.origin,'$.operationId') AS sourceOperation FROM works w JOIN sources s ON s.id=w.source WHERE w.id=?",
+    const work = store.one(`SELECT w.project,json_extract(w.data,'$.kind') AS kind,json_extract(w.data,'$.operationId') AS operationId,
+        json_extract(s.origin,'$.kind') AS sourceKind,json_extract(s.origin,'$.operationId') AS sourceOperation
+        FROM works w JOIN sources s ON s.id=w.source WHERE w.id=? AND json_valid(w.data) AND json_valid(s.origin)`,
         row.work);
     if (identity.state === 'UNAVAILABLE' || !work || work.project !== null || work.kind !== 'repository-configuration' ||
         work.operationId !== row.id || work.sourceKind !== 'owner-repository-configuration' || work.sourceOperation !== row.id ||

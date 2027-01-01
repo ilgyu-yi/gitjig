@@ -1,23 +1,12 @@
-import { assertNoPendingReset } from './gate.js';
+import { assertInstallationBinding, assertNoPendingReset } from './gate.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { privateDirectory, privateFile, acquireOwner } from '../controller/ownership.js';
 import { inventoryTree, assetIdentity, type Asset } from './tree.js';
-import { writeOwnedJson } from './transaction.js';
+import { entryExists, readBoundManifest, writeOwnedJson } from './transaction.js';
 import { sha256 } from '../shared/digest.js';
 import { sameJson } from '../shared/values.js';
-async function exists(file: string) {
-    try {
-        await fs.lstat(file);
-        return true;
-    }
-    catch (e) {
-        if ((e as NodeJS.ErrnoException).code === 'ENOENT')
-            return false;
-        throw e;
-    }
-}
 async function matchingFile(file: string, expected: Extract<Asset, {
     kind: 'file';
 }>) {
@@ -27,7 +16,7 @@ async function matchingFile(file: string, expected: Extract<Asset, {
 }
 /** Delete only the exact individually rechecked inventory, never recursively delete an owner-supplied root. */
 async function removeMatchingTree(root: string, expected: readonly Asset[]) {
-    const actual = await inventoryTree(root);
+    const actual = await inventoryTree(root, { exclusive: true });
     if (!sameJson(actual, expected))
         return false;
     const rootInfo = await fs.lstat(root);
@@ -70,7 +59,7 @@ export async function removeInstallation(home: string) {
     }[] = [];
     try {
         await assertNoPendingReset(home);
-        if (await exists(path.join(home, 'activation.json')))
+        if (await entryExists(path.join(home, 'activation.json')))
             throw Error('Recover undecided activation before removing assets');
         await privateFile(path.join(home, 'controller.json'));
         const marker = JSON.parse(await fs.readFile(path.join(home, 'controller.json'), 'utf8'));
@@ -78,15 +67,8 @@ export async function removeInstallation(home: string) {
             throw Error('Foreign owner marker; no assets removed');
         await privateFile(path.join(home, 'binding.json'));
         const binding = JSON.parse(await fs.readFile(path.join(home, 'binding.json'), 'utf8'));
-        if (binding.format !== 1 || typeof binding.payloadId !== 'string' || !/^[a-f0-9]{64}$/.test(binding.payloadId) ||
-            typeof binding.manifestSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(binding.manifestSha256))
-            throw Error('Missing exact active binding; no asset removal');
-        const manifestFile = path.join(home, 'manifests', binding.payloadId + '.json');
-        await privateFile(manifestFile);
-        const bytes = await fs.readFile(manifestFile);
-        if (sha256(bytes) !== binding.manifestSha256)
-            throw Error('Bound ownership manifest changed; no asset removal');
-        const activeManifest = JSON.parse(bytes.toString());
+        assertInstallationBinding(binding);
+        const activeManifest = await readBoundManifest(home, binding);
         // Revoke managed admission before any unlink. Delayed old processes remain blocked after this owner exits.
         await writeOwnedJson(path.join(home, 'controller.json'), { ...marker, installation: { format: 1, state: 'removed' } });
         const versions = path.join(home, 'versions');
@@ -108,9 +90,9 @@ export async function removeInstallation(home: string) {
                 preserved.push({ path: version, reason: (e as Error).message });
             }
         }
-        const launcher = activeManifest.bootstrap?.find((a: Asset) => a.path === 'launcher' && a.kind === 'file');
+        const launcher = activeManifest.bootstrap?.find(a => a.path === 'launcher');
         const launcherPath = path.join(home, 'gitjig');
-        if (launcher && await exists(launcherPath)) {
+        if (launcher?.kind === 'file' && await entryExists(launcherPath)) {
             if (await matchingFile(launcherPath, launcher)) {
                 await fs.unlink(launcherPath);
                 removed.push(launcherPath);

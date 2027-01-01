@@ -1,7 +1,6 @@
 import type { Store } from './store.js';
 import type { SourceSnapshotAnchor } from './source-snapshot-records.js';
-import type { inspectSourceNativeAttempt } from './source-snapshot-execution.js';
-import { validCommand, validReadback } from './source-snapshot-execution.js';
+import { validCommand, validReadback, type inspectSourceNativeAttempt } from './source-snapshot-execution.js';
 import { hash } from './change-files.js';
 import { validPreviewWriterWitness, samePreviewDatabaseScope, type PreviewWriterWitness } from './source-preview-writer.js';
 import { sourceGitArguments } from '../effects/native-git.js';

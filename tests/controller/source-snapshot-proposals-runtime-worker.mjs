@@ -219,6 +219,17 @@ exec ${quote(realGit)} "$@"
  }else{
   assert.equal(actionReview.canAdopt,true,actionReview.holds.join(';'));
   const oldProfile=structuredClone(c.options.effectsProfile),profileLedger=ledger();
+  if(activeCase==='limit9'){
+   const destination=path.join(source,'.git',originalBody.target.destinationRef);
+   let replaced=false;
+   try{
+    await assert.rejects(c.sourceActions.adopt({...actionRequest,expectedReviewFingerprint:actionReview.fingerprint},{validate(){
+     fsSync.writeFileSync(destination,'ref: refs/heads/other\n',{flag:'wx',mode:0o600});replaced=true;
+    }}),/literal|symbolic/);
+    assert.equal(replaced,true);
+    assert.equal(ledger(),profileLedger,'an indirect ref must not allocate an operation, grant or allowance');
+   }finally{if(replaced)await fs.unlink(destination);}
+  }
   try{await assert.rejects(c.sourceActions.adopt({...actionRequest,expectedReviewFingerprint:actionReview.fingerprint},{validate(){c.options.effectsProfile={...oldProfile,commandTimeoutMs:2345};}}),/profile recipe changed/);}finally{c.options.effectsProfile=oldProfile;}
   assert.equal(ledger(),profileLedger);
   let changedProfileDuringCapture=false;const actualOpen=fs.open;
@@ -343,16 +354,26 @@ if(activeCase==='child')test('explicit internal owner adoption covers an actual 
  const oldTemporary=process.env.TMPDIR;process.env.TMPDIR=path.join(home,'artifacts');let c,close;
  t.after(async()=>{try{await close;await c?.close();}finally{if(oldTemporary===undefined)delete process.env.TMPDIR;else process.env.TMPDIR=oldTemporary;t.diagnostic(JSON.stringify({fixtureRoot:root,scope:'Genuine conversation assignment and normal child procedures; explicit exact-child internal owner adoption, no parent grant inheritance/send/model service'}));}});
  c=await openController({installationHome:home,runtimeProfile:profile,effectsProfile:{gitBinary:git},sourceGitRoute:{kind:'available',environment:{home:operator}},interactionDelegation:{projectIds:['P'],maxAssignments:2}});t.signal.addEventListener('abort',()=>{close=c.close();void close.catch(()=>{});},{once:true});await c.registerProject({id:'P',sourceRoot:source});
+ const submissions = new Map();
  let assignmentId,waited=false;const model=scripted(context=>{
   const result=context.messages.filter(m=>m.role==='toolResult'&&m.toolName==='conversation_assign').at(-1);
   if(!assignmentId&&result)assignmentId=JSON.parse(result.content.filter(p=>p.type==='text').map(p=>p.text).join('')).assignmentId;
   if(!assignmentId)return{tool:{name:'conversation_assign',arguments:{projectId:'P',operation:'change',instructions:'Consumer exports3 using the exact original checker',resultDependency:true}}};
   if(!waited){waited=true;return{tool:{name:'conversation_wait',arguments:{resultHandles:[assignmentId]}}};}
   return{text:'Original reviewed child result retained; owner will separately inspect source delivery.'};
+ }, ({ role, body }) => {
+  if (role) submissions.set(role, body.context.ownerInputFiles);
  });
- const conversation=c.createConversation({projectId:'P'}),view=c.inspectConversation(conversation.conversationId);await c.queueConversationInput({conversationId:conversation.conversationId,expectedGeneration:view.generation,text:'Delegate the exact consumer change; retain its reviewed local result.',mode:'idle'});
+ const conversation = c.createConversation({ projectId: 'P' }), view = c.inspectConversation(conversation.conversationId);
+ const { inputId } = await c.queueConversationInputWithContext({
+  conversationId: conversation.conversationId, expectedGeneration: view.generation, mode: 'idle',
+  text: 'Delegate the exact consumer change in @consumer.cjs and retain its reviewed local result.'
+ });
  const parentResult=await c.runConversation({conversationId:conversation.conversationId,model});assert.equal(parentResult.status,'waiting');await c.ordinaryCore.drain();t.signal.throwIfAborted();
  const assignment=c.store.one('SELECT * FROM conversation_assignments WHERE id=?',assignmentId);assert.equal(assignment.state,'COMPLETE',JSON.stringify(assignment));assert.notEqual(assignment.work,parentResult.workId);assert.equal(c.inspectChange(assignment.work).reviewReady,true);
+ for (const role of ['planner', 'implementer', 'reviewer']) {
+  assert.deepEqual(submissions.get(role), [{ path: 'consumer.cjs', text: 'module.exports=2;\n', inputIds: [inputId] }], role);
+ }
  const work=c.store.one('SELECT * FROM works WHERE id=?',assignment.work);assert.ok(JSON.parse(work.data).invocation?.assignmentId,'actual child invocation remains attributed');const evidence=await c.changeCore.currentEvidence(work.id);
  const head=(await setup(['rev-parse','HEAD'])).stdout,index=await fs.readFile(path.join(source,'.git/index')),bytes=await fs.readFile(path.join(source,'consumer.cjs'));
  const prepared=await c.prepareSourceSnapshot({workId:work.id,destinationBranch:'reviewed-child'});assert.equal(prepared.kind,'prepared',prepared.reason);

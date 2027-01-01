@@ -10,6 +10,8 @@ import { publishConversationResult } from '../../dist/controller/conversation-re
 import { queuedWaitContinuation } from '../../dist/controller/consumed-wait.js';
 import { originalFailedWaitOutcome } from '../../dist/controller/original-wait-outcome.js';
 import { explicitWaitResultPrefix } from '../../dist/controller/wait-input.js';
+import { modelConfigurationIdentity } from '../../dist/pi/model-identity.js';
+import { jsonSha256 } from '../../dist/shared/digest.js';
 
 test('a goal task failure blocks only the revision it was scheduled for', async t => {
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'gitjig-goal-stale-')));
@@ -20,15 +22,79 @@ test('a goal task failure blocks only the revision it was scheduled for', async 
         const goals = c.goals, state = () => c.store.one('SELECT state,revision FROM goals WHERE id=?', g.goalId);
         // Controlled stand-ins for an owner pause then restart while an older task is still awaiting.
         c.store.run("UPDATE goals SET state='ACTIVE' WHERE id=?", g.goalId);
-        const stale = Promise.withResolvers();
-        goals.schedule(async () => { await stale.promise; throw Error('STALE_TASK_FAILURE'); }, g.goalId);
+        const stale = Promise.withResolvers(), started = Promise.withResolvers();
+        goals.schedule(async () => { started.resolve(); await stale.promise; throw Error('STALE_TASK_FAILURE'); }, g.goalId);
+        await started.promise;
         c.store.run("UPDATE goals SET revision=revision+2,state='ACTIVE' WHERE id=?", g.goalId);
-        stale.resolve(); await Promise.allSettled([...goals.tasks]);
+        stale.resolve(); await goals.drain(g.goalId);
         assert.equal(state().state, 'ACTIVE');
+        assert.match(c.store.one("SELECT data FROM goal_events WHERE goal=? AND kind='stale-task-failure'", g.goalId).data, /STALE_TASK_FAILURE/);
         goals.schedule(async () => { throw Error('CURRENT_TASK_FAILURE'); }, g.goalId);
-        await Promise.allSettled([...goals.tasks]);
+        await goals.drain(g.goalId);
         assert.equal(state().state, 'BLOCKED');
     } finally { await c.close(); }
+});
+
+test('public goal wait includes the current dispatch failure but excludes stale and unrelated work', async t => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'gitjig-goal-release-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const c = await openController({ installationHome: path.join(root, 'home') });
+    const otherWork = Promise.withResolvers(), settle = Promise.withResolvers(), reported = Promise.withResolvers();
+    try {
+        const create = () => c.createGoal({endpoint:'response', conversationId: c.createConversation().conversationId,
+            objective: 'Check settlement', criteria: ['Surface the final stop']});
+        const {goalId} = create(), other = create();
+        const goals = c.goals;
+        goals.schedule(() => otherWork.promise, other.goalId);
+        const started = Promise.withResolvers();
+        goals.schedule(() => { started.resolve(); return otherWork.promise; }, goalId);
+        await started.promise;
+        c.store.run("UPDATE goals SET revision=revision+1,state='ACTIVE' WHERE id=?", goalId);
+        // Simulate an ordinary producer failing after its provisional state notification.
+        goals.schedule(async () => {
+            goals.set(goals.row(goalId), 'WAITING_INPUT', {reason:'Provisional stop'});
+            reported.resolve();
+            await settle.promise;
+            throw Error('Late producer failure');
+        }, goalId);
+        let result;
+        const waiting = c.waitGoal(goalId).then(view => { result = view; });
+        await reported.promise;
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(result, undefined);
+        settle.resolve();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(result?.state, 'BLOCKED'); assert.match(result.reason, /Late producer failure/);
+        await waiting;
+    } finally { settle.resolve(); otherWork.resolve(); await c.close(); }
+});
+
+test('failure to record a stop reaches both active and later waiters on that revision', async t => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'gitjig-goal-stop-write-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const c = await openController({ installationHome: path.join(root, 'home') });
+    const run = c.store.run.bind(c.store);
+    try {
+        const g = c.createGoal({endpoint:'response', conversationId: c.createConversation().conversationId,
+            objective: 'Account for the failed write', criteria: ['Do not wait for an absent producer']});
+        run("UPDATE goals SET state='ACTIVE' WHERE id=?", g.goalId);
+        c.store.run = (sql, ...args) => {
+            if (sql.startsWith('UPDATE goals SET state=') && args[0] === 'BLOCKED') throw Error('Stop record unavailable');
+            return run(sql, ...args);
+        };
+        const observe = () => Promise.race([
+            c.waitGoal(g.goalId).then(view => view.state, error => error.message),
+            new Promise(resolve => setImmediate(() => resolve('still pending')))
+        ]);
+        c.goals.schedule(async () => { throw Error('Original failure'); }, g.goalId);
+        const waiting = observe();
+        await c.goals.drain(g.goalId);
+        assert.match(await waiting, /Stop record unavailable/);
+        assert.match(await observe(), /Stop record unavailable/);
+        assert.equal(c.inspectGoal(g.goalId).state, 'ACTIVE');
+        const paused = await c.pauseGoal({goalId:g.goalId, expectedRevision:g.revision, reason:'Owner stopped the original'});
+        assert.equal(paused.state, 'PAUSED'); assert.equal(await observe(), 'PAUSED');
+    } finally { c.store.run = run; await c.close(); }
 });
 
 test('admitting a dependency continuation retires the waiting attempt so goal wait can observe the new one', async t => {
@@ -116,10 +182,16 @@ test('an interrupted dependency continuation is re-admitted against its retired 
         s.run('INSERT INTO conversation_inputs VALUES(?,?,?,?,?,?,?,?,?)', 'I4', cid, generation, null, 'S4', 'QUEUED', 'idle', 'stale continuation', '{}');
         assert.throws(() => goals.admit({ ...identity('R4'), initialInputId: 'I4' }, { provider: 'fixture', modelId: 'fixture' }), /Goal input\/direction differs/);
         assert.equal(s.one("SELECT state FROM goal_attempts WHERE run='R3'").state, 'WAITING');
+        // A direct owner replacement retires R3 without making the older R1 input eligible again.
+        s.run("UPDATE goal_attempts SET state='SUPERSEDED' WHERE run='R3'");
+        for (const initialInputId of ['I4', 'I2'])
+            assert.throws(() => goals.admit({ ...identity('R4'), initialInputId }, { provider: 'fixture', modelId: 'fixture' }),
+                /Goal input\/direction differs|no longer authorized/);
+        assert.equal(s.one("SELECT id FROM goal_attempts WHERE run='R4'"), undefined);
     } finally { await c.close(); }
 });
 
-function queuedMergeGoal(t) {
+function queuedMergeGoal(t, mixed = false) {
     const store = new Store(':memory:');
     t.after(() => store.close());
     const json = JSON.stringify;
@@ -142,7 +214,9 @@ function queuedMergeGoal(t) {
         json({ runId: 'R1', sourceIdentity: actor, waitHandles: ['TASK'], continuationAuthorized: true }));
     store.run("INSERT INTO conversation_inputs VALUES ('I1','C',1,'W','S1','CONSUMED','idle','Owner input','{}')");
     store.run("INSERT INTO runs VALUES ('R1','W',1,1,'SETTLED','/staging','consumed',?)",
-        json({ kind: 'ordinary-conversation', conversation: 'C', initialInputId: 'I1', outcome: 'waiting', cleanup: 'removed' }));
+        json({ kind: 'ordinary-conversation', conversation: 'C', initialInputId: 'I1', outcome: 'waiting', cleanup: 'removed',
+            conversationModelMode: { kind: 'explicit', provider: 'fixture', modelId: 'fixture' },
+            modelIdentity: jsonSha256(modelConfigurationIdentity({provider: 'fixture', modelId: 'fixture'})) }));
     store.run("INSERT INTO effect_targets VALUES ('TARGET','P','{}')");
     store.run("INSERT INTO effect_delegations VALUES ('GRANT','W','TARGET',1,'{}')");
     store.run("INSERT INTO effect_operations VALUES ('OP','CHILD','TARGET','GRANT','REFUSED',?)",
@@ -165,9 +239,18 @@ function queuedMergeGoal(t) {
     goals.observeDependencies();
     assert.equal(state().state, 'WAITING_DEPENDENCY');
 
-    const body = explicitWaitResultPrefix + json([{ assignmentId: 'TASK', resultId, conversationId: 'A', workId: 'CHILD', outcome: 'UNAVAILABLE' }]);
-    const receipt = { runId: 'R1', sourceIdentity: actor, waitHandles: ['TASK'], inputId: 'I2', sourceId: 'S2',
-        directionRevision: 2, resultIds: [resultId], mergeDiagnosticAssignments: ['TASK'] };
+    const entries = [{ assignmentId: 'TASK', resultId, conversationId: 'A', workId: 'CHILD', outcome: 'UNAVAILABLE' }];
+    if (mixed) {
+        store.run("INSERT INTO conversations VALUES ('B','P',NULL,0,'IDLE')");
+        store.run("INSERT INTO works VALUES ('REPORT','P','S1',NULL,'REPORT','DELIVERED',1,1,NULL,'{}')");
+        store.run("INSERT INTO conversation_state (conversation,work,direction,resource,data) VALUES ('B','REPORT',0,'IDLE','{}')");
+        store.run("INSERT INTO conversation_assignments VALUES ('OTHER','C','B','REPORT','COMPLETE',?)", json({ source: actor }));
+        const other = publishConversationResult(store, 'B', 'OTHER', { status: 'delivered' });
+        entries.push({ assignmentId: 'OTHER', resultId: other, conversationId: 'B', workId: 'REPORT', outcome: 'COMPLETE' });
+    }
+    const body = explicitWaitResultPrefix + json(entries);
+    const receipt = { runId: 'R1', sourceIdentity: actor, waitHandles: entries.map(e => e.assignmentId), inputId: 'I2', sourceId: 'S2',
+        directionRevision: 2, resultIds: entries.map(e => e.resultId), mergeDiagnosticAssignments: ['TASK'] };
     store.run("INSERT INTO sources VALUES ('S2','C',?,?)", json({ kind: 'agent-conversation-input', actor }), body);
     store.run("INSERT INTO conversation_inputs VALUES ('I2','C',1,'W','S2','QUEUED','idle',?,'{}')", body);
     store.run("INSERT INTO conversation_directions VALUES ('C',2,'S2',?)", json({ inputId: 'I2' }));
@@ -203,8 +286,7 @@ test('a queued PR diagnosis with changed payload cannot hold goal admission open
     assert.equal(state().state, 'BLOCKED');
 });
 
-test('a refunded diagnostic attempt remains retryable only with its exact never-admitted settlement', t => {
-    const { store } = queuedMergeGoal(t);
+function interruptedMergeDelivery(store) {
     const input = store.one("SELECT text FROM conversation_inputs WHERE id='I2'");
     const attempt = { kind: 'ordinary-conversation', conversation: 'C', initialInputId: 'I2', raw: input.text,
         outcome: 'interrupted', cleanup: 'not-allocated', admission: 'never-admitted', capacityId: 'CAP' };
@@ -212,6 +294,17 @@ test('a refunded diagnostic attempt remains retryable only with its exact never-
     store.run("INSERT INTO capacity_leases VALUES ('CAP','W','R2',1,1,'CANCELLED','{\"admitted\":false}')");
     store.run("UPDATE conversation_inputs SET data=json_set(data,'$.interruptedRun','R2') WHERE id='I2'");
     store.run("UPDATE conversation_state SET data=json_set(data,'$.explicitContinuation.newRunId','R2') WHERE conversation='C'");
+}
+
+test('retained PR refusal alone cannot authorize redelivery of an unrelated completed result', t => {
+    const { store } = queuedMergeGoal(t, true);
+    interruptedMergeDelivery(store);
+    assert.equal(queuedWaitContinuation(store, 'C', 'I2'), undefined);
+});
+
+test('a refunded diagnostic attempt remains retryable only with its exact never-admitted settlement', t => {
+    const { store } = queuedMergeGoal(t);
+    interruptedMergeDelivery(store);
     assert.equal(queuedWaitContinuation(store, 'C', 'I2')?.hasMergeDiagnostics, true);
     store.run("UPDATE capacity_leases SET data=json_set(data,'$.admitted',json('true')) WHERE id='CAP'");
     assert.equal(queuedWaitContinuation(store, 'C', 'I2'), undefined);

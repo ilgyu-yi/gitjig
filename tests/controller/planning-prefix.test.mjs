@@ -9,6 +9,7 @@ import {randomUUID,createHash} from 'node:crypto';
 import {registerHooks} from 'node:module';
 import {pathToFileURL,fileURLToPath} from 'node:url';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
+import {copyCriteriaPayload} from './criteria-refresh-fixture.mjs';
 import {scripted} from './effect-fixture.mjs';
 import {fixtureAssertValidProposal,fixtureAcceptedPlanReentryInstructions,fixtureKnownOriginalReentries,fixtureOriginalTaskInputDecisions} from '../workflow/current-verification-fixture.mjs';
 import {changeResultText} from '../../dist/ui/change-result.js';
@@ -32,6 +33,10 @@ const {assignmentResumeFingerprint,blockedAssignmentResumeFingerprint,captureGov
 let c=await openController({installationHome:home,runtimeProfile:{dockerBinary:process.execPath,dockerContext:'controlled',image:'sha256:'+'a'.repeat(64)}});
 await c.registerProject({id:'P',sourceRoot:source});let failures=0;
 after(async()=>{await c.close();assert.equal(fetches,0);assert.ok(scopes.every(scope=>scope.closed));globalThis.fetch=originalFetch;if(originalTemp===undefined)delete process.env.TMPDIR;else process.env.TMPDIR=originalTemp;delete globalThis.__planningPrefixScope;if(!failures&&process.env.GITJIG_RETAIN_RECOVERY_PROOF!=='1')await fs.rm(root,{recursive:true,force:true});else console.error('RETAINED_PLANNING_PREFIX '+root);});
+function unusableProducer(result){
+ result.unexpected='Controlled unusable output';
+ result.findings=[{requirementId:'R1',severity:'blocking',repair:'substantive',description:'Original failed producer concern must survive retry',evidence:['base:consumer.cjs exports2']}];
+}
 async function world(t,failedRole,prepare=()=>{},retainedCandidate=false){
  t.after(()=>{if(t.passed===false)failures++});
  const {workId}=await c.beginChange({projectId:'P',request:'Consumer exports3',executionLimit:20,resolutionLimit:12}),calls=[];let mode='fail',observe=()=>{};
@@ -50,7 +55,7 @@ async function world(t,failedRole,prepare=()=>{},retainedCandidate=false){
   assert.deepEqual(JSON.parse(live.data).bounds,{timeoutMs:null,maxProviderRequests:1000},'Admitted bounds exist before the original provider callback');
   calls.push({mode,role,body:structuredClone(body)});
   if(mode==='fail')prepare({role,body,result});
-  if(mode==='fail'&&role===failedRole){result.unexpected='Controlled unusable output';result.findings=[{requirementId:'R1',severity:'blocking',repair:'substantive',description:'Original failed producer concern must survive retry',evidence:['base:consumer.cjs exports2']}];}
+  if(mode==='fail'&&role===failedRole)unusableProducer(result);
   if(mode==='resume'){
    if(role==='adjudicator'){result.planAccepted=false;delete result.acceptedPlan;result.decisions=[];result.summary='Independent negative judgment remains authoritative';}
    observe({role,body,result});
@@ -784,38 +789,47 @@ test('planning retry supplies the prior host adoption refusal to fresh J',{timeo
 });
 
 for(const failure of ['carry','amendment','version-write'])test('rejected planning adoption retains the original owner source hold: '+failure,{timeout:30000},async t=>{
- const f=await world(t,'adjudicator'),conversation=c.createConversation();
- const input=await c.queueConversationInput({conversationId:conversation.conversationId,expectedGeneration:0,text:'Keep the requested export3 behavior and account for this owner direction',mode:'idle'});
- const direction=c.store.one('SELECT * FROM conversation_directions WHERE conversation=?',conversation.conversationId);
- assert.ok(direction);assert.equal(JSON.parse(direction.data).inputId,input.inputId);
- // Controlled binding of a real recorded owner input to this planning work;
- // the public planning, role capture and source-fit mutation remain real.
- c.store.run('UPDATE conversation_directions SET data=? WHERE conversation=? AND revision=?',JSON.stringify({...JSON.parse(direction.data),affectedWorkId:f.workId,effectHold:true}),direction.conversation,direction.revision);
- const before=c.store.one('SELECT * FROM conversation_directions WHERE conversation=? AND revision=?',direction.conversation,direction.revision);
- const versions=()=>c.store.all("SELECT * FROM change_versions WHERE work=? AND kind IN ('plan','requirements','verification') ORDER BY rowid",f.workId),beforeVersions=versions();
- const requirements=()=>c.store.all('SELECT * FROM requirements WHERE work=? ORDER BY version',f.workId),beforeRequirements=requirements();
- f.setObserver(event=>{
-  acceptWithRetainedDuties(event);if(event.role!=='adjudicator')return;
+ t.after(()=>{if(t.passed===false)failures++});
+ const {conversationId}=c.createConversation({projectId:'P'});
+ let stage='initial';
+ const model=scripted(undefined,event=>{
+  if(event.role!=='adjudicator')return;
+  if(stage==='initial')return unusableProducer(event.result);
+  acceptWithRetainedDuties(event);
+  if(stage!=='reject')return;
   if(failure==='carry')for(const decision of event.result.decisions)decision.implementation.requirementIds=['foreign-requirement'];
   if(failure==='amendment'){
    const check=event.result.acceptedPlan.verification.checks[0];
    event.result.acceptedPlan.verification.checkAmendments=[{obligationId:'missing-current-check',failedCheckRunId:'missing-failed-receipt',basis:'fixture-defect',correctedCheckId:check.id,fixturePaths:['check.cjs'],negativeAssertions:[check.assertions[0]],reason:'An amendment must identify an actual pending failed check'}];
   }
  });
+ const first=await c.startConversationChange({conversationId,expectedGeneration:c.inspectConversation(conversationId).generation,
+  expectedModelRevision:c.getConversationModelChoice(conversationId).revision,projectId:'P',request:'Consumer exports3',model,maximumSteps:1});
+ const {workId}=first;
+ assert.equal(first.phase,'BLOCKED');assert.ok(first.occurrences.length);
+ const input=await c.queueConversationInput({conversationId,expectedGeneration:c.inspectConversation(conversationId).generation,
+  text:'Keep the requested export3 behavior and account for this owner direction',mode:'idle'});
+ const before=c.store.one('SELECT * FROM conversation_directions WHERE conversation=? AND source=?',conversationId,input.sourceId);
+ assert.ok(before);assert.equal(JSON.parse(before.data).inputId,input.inputId);
+ assert.equal(JSON.parse(before.data).affectedWorkId,workId);assert.equal(JSON.parse(before.data).effectHold,true);
+ const resume=()=>c.driveChange({workId,model,maximumSteps:1});
+ const versions=()=>c.store.all("SELECT * FROM change_versions WHERE work=? AND kind IN ('plan','requirements','verification') ORDER BY rowid",workId),beforeVersions=versions();
+ const requirements=()=>c.store.all('SELECT * FROM requirements WHERE work=? ORDER BY version',workId),beforeRequirements=requirements();
+ stage='reject';
  // Fail after the real plan and requirements inserts, without changing the
  // transaction implementation or bypassing earlier semantic checks.
- if(failure==='version-write')c.store.db.exec(`CREATE TEMP TRIGGER refuse_planning_verification BEFORE INSERT ON change_versions WHEN NEW.work='${f.workId}' AND NEW.kind='verification' BEGIN SELECT RAISE(ABORT,'Controlled verification version write refusal'); END`);
+ if(failure==='version-write')c.store.db.exec(`CREATE TEMP TRIGGER refuse_planning_verification BEFORE INSERT ON change_versions WHEN NEW.work='${workId}' AND NEW.kind='verification' BEGIN SELECT RAISE(ABORT,'Controlled verification version write refusal'); END`);
  let refused;
- try{refused=await f.resume();}finally{if(failure==='version-write')c.store.db.exec('DROP TRIGGER refuse_planning_verification');}
+ try{refused=await resume();}finally{if(failure==='version-write')c.store.db.exec('DROP TRIGGER refuse_planning_verification');}
  assert.equal(refused.phase,'BLOCKED');assert.equal(refused.planVersion,null);assert.match(refused.blocked.join(),failure==='carry'?/BASE|baseline|mapping/:failure==='amendment'?/Amendment must name current pending check obligation/:/Controlled verification version write refusal/);
- assert.deepEqual(c.store.one('SELECT * FROM conversation_directions WHERE conversation=? AND revision=?',direction.conversation,direction.revision),before,'A plan that was not adopted cannot release its owner source hold');
+ assert.deepEqual(c.store.one('SELECT * FROM conversation_directions WHERE conversation=? AND revision=?',before.conversation,before.revision),before,'A plan that was not adopted cannot release its owner source hold');
  assert.deepEqual(versions(),beforeVersions);assert.deepEqual(requirements(),beforeRequirements);
- const judgment=f.launches().at(-1),outputs=c.store.all('SELECT * FROM role_outputs WHERE launch=? ORDER BY rowid',judgment.id);
- assert.equal(judgment.status,'COMPLETE');assert.equal(refused.execution.consumed>f.charges,true);assert.equal(refused.execution.reserved,0);
- f.setObserver(acceptWithRetainedDuties);
- const adopted=await f.resume();assert.equal(adopted.phase,'PLAN_READY',JSON.stringify(adopted.blocked));
- const applied=JSON.parse(c.store.one('SELECT data FROM conversation_directions WHERE conversation=? AND revision=?',direction.conversation,direction.revision).data);
- assert.equal(applied.effectHold,false);assert.equal(applied.decision.launch,c.changeCore.version(adopted.planVersion).data.decisionLaunch);
+ const judgment=c.store.one('SELECT * FROM role_launches WHERE work=? ORDER BY rowid DESC LIMIT 1',workId),outputs=c.store.all('SELECT * FROM role_outputs WHERE launch=? ORDER BY rowid',judgment.id);
+ assert.equal(judgment.role,'adjudicator');assert.equal(judgment.status,'COMPLETE');assert.ok(outputs.length);assert.equal(refused.execution.consumed>first.execution.consumed,true);assert.equal(refused.execution.reserved,0);
+ stage='accept';
+ const adopted=await resume();assert.equal(adopted.phase,'PLAN_READY',JSON.stringify(adopted.blocked));
+ const applied=JSON.parse(c.store.one('SELECT data FROM conversation_directions WHERE conversation=? AND revision=?',before.conversation,before.revision).data);
+ assert.equal(applied.effectHold,false);assert.notEqual(applied.decision.launch,judgment.id);assert.equal(applied.decision.launch,c.changeCore.version(adopted.planVersion).data.decisionLaunch);
  assert.deepEqual(c.store.one('SELECT * FROM role_launches WHERE id=?',judgment.id),judgment);assert.deepEqual(c.store.all('SELECT * FROM role_outputs WHERE launch=? ORDER BY rowid',judgment.id),outputs);
  assert.equal(adopted.execution.consumed>refused.execution.consumed,true);assert.equal(adopted.execution.reserved,0);
 });
@@ -838,9 +852,7 @@ test('planning recovery feedback bounds serialized UTF8 and preserves current du
 test('coordinator continues the exact failed publication after one owner-reviewed rules update', {timeout:30000}, async t=>{
  t.after(()=>{if(t.passed===false)failures++});
  const payload=path.join(root,'assignment-rule-refresh-'+randomUUID()),shipped=path.dirname(await fs.realpath(fileURLToPath(new URL('../../dist/',import.meta.url))));
- await fs.mkdir(payload);await fs.cp(path.join(shipped,'dist'),path.join(payload,'dist'),{recursive:true});
- for(const name of ['package.json','MISSION.md','PRINCIPLES.md','DESIGN.md','CONTRACTS.md'])await fs.copyFile(path.join(shipped,name),path.join(payload,name));
- for(const name of ['node_modules','runtime'])await fs.symlink(path.join(shipped,name),path.join(payload,name));
+ await copyCriteriaPayload(payload, shipped);
  const {openController:open}=await import(pathToFileURL(path.join(payload,'dist/controller/index.js')));
  const {assignmentResumeFingerprint}=await import(pathToFileURL(path.join(payload,'dist/controller/assignment-authority.js')));
  const selected=await open({installationHome:path.join(payload,'home'),runtimeProfile:{dockerBinary:process.execPath,dockerContext:'controlled',image:'sha256:'+'a'.repeat(64)}});
@@ -963,11 +975,9 @@ test('coordinator continues the exact failed publication after one owner-reviewe
 for(const failure of ['adoption','producer','planner'])test('explicit criteria refresh retains previous '+failure+' failure through public recovery',{timeout:30000},async t=>{
  const producer=failure!=='adoption';
  t.after(()=>{if(t.passed===false)failures++});
- const isolated=path.join(root,'refresh-feedback-'+randomUUID()),payload=path.join(isolated,'payload');await fs.mkdir(payload,{recursive:true});
+ const isolated=path.join(root,'refresh-feedback-'+randomUUID()),payload=path.join(isolated,'payload');await fs.mkdir(isolated);
  const shipped=path.dirname(await fs.realpath(fileURLToPath(new URL('../../dist/', import.meta.url))));
- await fs.cp(path.join(shipped,'dist'),path.join(payload,'dist'),{recursive:true});
- for(const name of ['package.json','MISSION.md','PRINCIPLES.md','DESIGN.md','CONTRACTS.md'])await fs.copyFile(path.join(shipped,name),path.join(payload,name));
- for(const name of ['node_modules','runtime'])await fs.symlink(path.join(shipped,name),path.join(payload,name));
+ await copyCriteriaPayload(payload, shipped);
  const {openController:open}=await import(pathToFileURL(path.join(payload,'dist/controller/index.js')));
  const options={installationHome:path.join(isolated,'home'),runtimeProfile:{dockerBinary:process.execPath,dockerContext:'controlled',image:'sha256:'+'a'.repeat(64)}};
  let selected=await open(options);t.after(()=>selected.close());await selected.registerProject({id:'P',sourceRoot:source});

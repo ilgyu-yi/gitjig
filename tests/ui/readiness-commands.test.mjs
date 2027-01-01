@@ -1314,6 +1314,41 @@ for(const evidence of ['inputs','queued','queued proof','queued ambiguous','owne
  assert.equal(c.store.one('SELECT COUNT(*) n FROM runs').n,0);
 });
 
+for(const held of [false,true])test('readiness rechecks the original and the '+(held?'ambiguous':'unreadable')+' queued proof before inspecting recovery',async t=>{
+ const {c,cid,host}=await requestEntryWorld(t),draft=c.inspectConversation(cid).draft;
+ let assignment='first',epoch=1,menus=0;
+ const opened=[];
+ c.conversationChange=()=>({workId:'original',workEpoch:epoch,workState:'ACTIVE'});
+ c.inspectConversationProjectDependencies=()=>({items:(held?[assignment,'another']:[assignment]).map(assignmentId=>({assignmentId,assignmentState:'QUEUED',workId:null}))});
+ c.inspectQueuedAssignmentCancellation=({assignmentId})=>{
+  if(!held)throw Error('Controlled unavailable proof');
+  return {fingerprint:assignmentId,targetConversationId:cid};
+ };
+ const command=new HostCommands(readinessCommands({...host,
+  choose:async()=>assert.fail('Expected typed readiness choices'),
+  chooseItems:async(title,items)=>{
+   assert.match(title,held?/Delegated tasks need review/:/Delegated tasks are unavailable/);
+   assert.match(items[0].label,/Inspect the original work/);
+   assert.ok(items.some(item=>item.value==='queue-recovery'&&item.label.includes('Error recovery')));
+   assert.ok(!items.some(item=>/Give your request/.test(item.label)));
+   switch(++menus){
+    case 1:assignment='replaced';return 'next';
+    case 2:assert.match(title,/Readiness updated/);epoch++;return 'next';
+    case 3:assert.match(title,/Readiness updated/);return 'next';
+    case 4:return 'queue-recovery';
+    default:return 'return-request';
+   }
+  },
+  show:async()=>assert.fail('Ambiguous or unavailable proof cannot open a cancellation review'),
+  notice(){},
+  execute:async(route,target)=>{assert.equal(target,cid);opened.push([menus,route]);return 'cancelled';},
+ }));
+ assert.equal(await command.execute('/ready',cid),'cancelled');
+ assert.deepEqual(opened,[[3,'/work original'],[4,'/error']]);
+ assert.deepEqual(c.inspectConversation(cid).draft,draft);
+ assert.equal(c.store.one('SELECT COUNT(*) n FROM runs').n,0);
+});
+
 test('readiness keeps a verified original request available when delegated lookup fails',async t=>{
  const {c,cid,host}=await requestEntryWorld(t);
  const {inputId}=await c.queueConversationInput({conversationId:cid,expectedGeneration:c.inspectConversation(cid).generation,mode:'idle',text:'Exact retained request'});

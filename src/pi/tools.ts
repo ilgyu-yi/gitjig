@@ -1,6 +1,6 @@
 import {
     createBashToolDefinition, createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition, DEFAULT_MAX_BYTES,
-    type BashOperations, type ToolDefinition,
+    type BashOperations, type BashToolInput, type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { resolve } from "node:path";
 import { Type } from "typebox";
@@ -8,6 +8,7 @@ import type { PiProjectOperations } from "./operations.js";
 import { PiArtifacts } from "./host.js";
 import { firstOverlongReadLine } from './read-range.js';
 import { captureProjectExecutionContext } from '../execution/project-context.js';
+import { explicitBashTimeoutMs } from '../execution/runtime-profile.js';
 const projectCoordinates = "Project file paths and shell commands use the captured project workspace. Use project-relative paths; the native connection directory is a separate host context.";
 function textOnly(bytes: Buffer, maxBytes: number): Buffer {
     if (bytes.length > maxBytes)
@@ -52,6 +53,15 @@ export function createProjectTools(operations: PiProjectOperations, artifacts: P
     const execution = operations.executionContext && captureProjectExecutionContext(operations.executionContext);
     const checkEnvironment = () => artifacts.assertEnvironment(cwd);
     const bash = createBashToolDefinition(cwd, { operations: projectBash(operations, undefined, checkEnvironment), exposeSessionEnvironment: false });
+    // Pi records the raw call before it can drop an optional null or convert a string.
+    // A reviewer must be able to reproduce the timeout from that same record.
+    const prepareBash = bash.prepareArguments;
+    bash.prepareArguments = args => {
+        if (args && typeof args === 'object' && 'timeout' in args && args.timeout !== undefined)
+            explicitBashTimeoutMs(args.timeout);
+        // Keep all original fields for Pi's subsequent schema validation.
+        return prepareBash ? prepareBash(args) : args as BashToolInput;
+    };
     const bashFields = bash.parameters.properties;
     bash.parameters = Type.With(bash.parameters, {
         properties: {

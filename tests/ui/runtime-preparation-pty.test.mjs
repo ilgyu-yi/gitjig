@@ -1,4 +1,5 @@
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
+import {stopFixtureGroup} from '../helpers/fixture-group.mjs';
 import {replacePathAfterReview} from '../helpers/reviewed-path.mjs';
 import {dockerContextInspection} from '../helpers/docker-context-inspection.mjs';
 import test from 'node:test';
@@ -92,21 +93,23 @@ import {ApplicationStartup} from ${JSON.stringify(pathToFileURL(path.resolve(pat
 const inspect=ApplicationStartup.prototype.inspect;ApplicationStartup.prototype.inspect=async function(...args){const view=await inspect.apply(this,args);await fs.appendFile(${JSON.stringify(inspections)},JSON.stringify(view)+'\\n');return view;};
 `:''}
 `);
-    let passed=false;
+    let passed=false, cleanup;
+    const stopGroup = (group, allowAbsent = false) =>
+        cleanup ??= stopFixtureGroup(group, 1000, {allowAbsent});
     t.after(async()=>{
         const observation=await fs.readFile(held,'utf8').then(JSON.parse,()=>undefined);
-        if(observation)try{process.kill(-observation.group,'SIGKILL');}catch(error){if(error.code!=='ESRCH')throw error;}
+        if (observation) await stopGroup(observation.group, true);
         if(passed)await fs.rm(root,{recursive:true,force:true});else t.diagnostic('Retained preparation PTY '+root);
     });
     const env={PATH:path.join(prefix,'bin')+':'+path.dirname(process.execPath)+':/usr/bin:/bin',HOME:owner,GITJIG_HOME:home,TMPDIR:root,TERM:'xterm-256color',LANG:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:'',DOCKER_HOST:'POISONED_AMBIENT',DOCKER_CONTEXT:'POISONED_AMBIENT'};
     const empty=['works','runs','conversation_inputs'].map(table=>({sql:'SELECT COUNT(*) FROM '+table,rows:[[0]]}));
-    return {root,home,owner,config,configText,client,alternate,calls,inspections,held,release,drift,saved,guard,env,empty,engineReady,pass(){passed=true;}};
+    return {root,home,owner,config,configText,client,alternate,calls,inspections,held,release,drift,saved,guard,env,empty,engineReady,stopGroup,pass(){passed=true;}};
 }
 async function launch(f,label,steps,{standalone=false,standaloneEntry,expectedExit=0}={}) {
     const file=path.join(f.root,label+'.json');
     const entry = standalone ? standaloneEntry ?? await fs.realpath('runtime/setup.mjs') : cliEntry;
     await fs.writeFile(file,JSON.stringify({command:[process.execPath,'--import',f.guard,entry,...standalone?['--home',f.home]:[]],
-        env:f.env,steps,timeoutSeconds:12,expectedInputs:0,database:path.join(f.home,'state/controller.sqlite'),output:file+'.terminal',gracefulShutdownSeconds:3}));
+        env:f.env,steps,expectedExit,timeoutSeconds:12,expectedInputs:0,database:path.join(f.home,'state/controller.sqlite'),output:file+'.terminal',gracefulShutdownSeconds:3}));
     const result=JSON.parse((await execute('python3',['tests/cli/fork-ui-pty.py',file],{timeout:17000,maxBuffer:2**20})).stdout);
     assert.equal(result.stages,steps.length);assert.equal(result.exitCode,expectedExit);assert.equal(result.terminalRestored,true);
     return fs.readFile(file+'.terminal','utf8');
@@ -519,9 +522,8 @@ test('unconfirmed local cleanup shows its original group, blocks another build a
     const calls = (await fs.readFile(f.calls, 'utf8')).trim().split('\n').map(JSON.parse);
     assert.deepEqual(calls.map(dockerPhase), ['inspect', 'version', 'inspect', 'build']);
     assert.equal(await fs.readFile(path.join(f.home,'config/startup.json'),'utf8'),f.saved);
-    process.kill(-held.group,'SIGKILL');
-    const deadline=Date.now()+1000;while(Date.now()<deadline){try{process.kill(-held.group,0);}catch(error){if(error.code==='ESRCH')break;throw error;}await new Promise(r=>setTimeout(r,10));}
-    assert.throws(()=>process.kill(-held.group,0),{code:'ESRCH'});f.pass();
+    await f.stopGroup(held.group);
+    f.pass();
 });
 
 test('actual terminal checks selected engine/image and keeps saved runtime and original draft',{timeout:20000},async t=>{

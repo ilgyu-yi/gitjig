@@ -186,7 +186,7 @@ for(const locale of ['en','ko'])test(`held parent project exposes child recovery
     const accept=locale==='ko'?'이 작업과 위임 실행을 취소하기':'Cancel this work and its delegated executions';
     const cancelled=locale==='ko'?'취소를 기록했습니다':'Cancellation recorded';
     const key=locale==='ko'?'\x10':'\x07';
-    const returnHint=locale==='ko'?'Ctrl+P c · 원래 대화 찾기':'Ctrl+G c · Find the original conversation';
+    const returnHint=locale==='ko'?'Ctrl+P c · 원래 대화로 돌아가기':'Ctrl+G c · Return to the original conversation';
     const step=(editorFocused,contains,send,extra={})=>({editorFocused,draft,contains,send,...extra});
     const steps=[
         step(true,[],key+'j',{baseline:true}),
@@ -195,7 +195,16 @@ for(const locale of ['en','ko'])test(`held parent project exposes child recovery
         step(false,[copy.identity+' Blocked delegated task · '+f.child.target],'\x1b',{unchanged:true}),
         step(false,[errorTitle,related,secondRelated],secondRelated+'\r',{unchanged:true}),
         step(true,['Second delegated task',returnHint,f.parent],key+'c',{selected:second.target,draft:childDraft,unchanged:true}),
-        step(false,[uiText(locale,'navigation.title'),f.parent.slice(0,8)],f.parent+'\r',{selected:second.target,draft:childDraft,unchanged:true}),
+        step(false,[uiText(locale,'navigation.title'),f.parent.slice(0,8)],'\x1b',{selected:second.target,draft:childDraft,unchanged:true}),
+        step(true,['Second delegated task'],key+'c',{selected:second.target,draft:childDraft,unchanged:true}),
+        step(false,[uiText(locale,'navigation.title'),f.parent.slice(0,8)],'\r',{selected:second.target,draft:childDraft,unchanged:true}),
+        // An ordinary later visit starts at the current conversation and still supports exact-ID search.
+        step(true,[copy.held],key+'c',{unchanged:true}),
+        step(false,[uiText(locale,'navigation.title')],second.target+'\r',{unchanged:true}),
+        step(true,['Second delegated task'],key+'c',{selected:second.target,draft:childDraft,unchanged:true}),
+        step(false,[uiText(locale,'navigation.title')],'\r',{selected:second.target,draft:childDraft,unchanged:true}),
+        step(true,['Second delegated task'],key+'c',{selected:second.target,draft:childDraft,unchanged:true}),
+        step(false,[uiText(locale,'navigation.title')],f.parent+'\r',{selected:second.target,draft:childDraft,unchanged:true}),
         step(true,[copy.held],key+'e',{unchanged:true}),
         step(false,[errorTitle,retry],retry+'\r',{unchanged:true}),
         step(false,[retryHeldTitle,copy.held,'Blocked delegated task'],f.child.work+'\r',{unchanged:true}),

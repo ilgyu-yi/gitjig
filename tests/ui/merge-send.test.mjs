@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {subject} from '../controller/merge-controller-fixture.mjs';
-import {configureOwnedMergeFixture} from '../../.qualification/controller-testing.js';
-import {readCommand as readRepositoryCommand} from './integration-command-fixture.mjs';
+import {browseMerges} from '../../dist/ui/merge-browser.js';
+import {uiText} from '../../dist/ui/i18n.js';
+import {readCommand as readRepositoryCommand,waitForStep} from './integration-command-fixture.mjs';
 const readCommand=(f,choices,inputs=[],extra={})=>readRepositoryCommand(f,choices,inputs,{acceptReviewPages:true,...extra});
 const tables=['works','sources','effect_operations','effect_delegations','effect_receipts','runs','budgets'];
 const snapshot=c=>JSON.stringify(tables.map(table=>c.store.all('SELECT * FROM '+table+' ORDER BY rowid')));
-async function world(t,options={}){const f=await subject(t,options);const grant=f.grant(),original=await f.c.prepareOwnerMerge(f.workId,f.targetId,f.branchOperationId),credential=path.join(f.native.root,'send-credential.json');await fs.writeFile(credential,JSON.stringify({token:'owned-native-merge-only'}),{mode:0o600});f.c.configureMergeCredential=options=>configureOwnedMergeFixture(f.c,{...options,origin:f.native.origin});return {...f,original,grant,credential,conversation:f.c.createConversation().conversationId};}
-const picks=(mode,decision)=>['Retained PR merges','owner/repo',mode==='prepare'?'Review original merge preparation':'Review original merge send',decision??(mode==='prepare'?'Prepare this same original PR merge':'Send this prepared original PR merge'),'Back',...(decision?.startsWith('Back without')?[]:['Back']),'Close'];
+async function world(t,options={}){const f=await subject(t,options);const grant=f.grant(),original=await f.c.prepareOwnerMerge(f.workId,f.targetId,f.branchOperationId),credential=path.join(f.native.root,'send-credential.json');await fs.writeFile(credential,JSON.stringify({token:'owned-native-merge-only'}),{mode:0o600});return {...f,original,grant,credential,conversation:f.c.createConversation().conversationId};}
+const picks=(mode,decision)=>['Retained PR merges','PR #12 · ',mode==='prepare'?'Review original merge preparation':'Review original merge send',decision??(mode==='prepare'?'Prepare this same original PR merge':'Send this prepared original PR merge'),'Back',...(decision?.startsWith('Back without')?[]:['Back']),'Close'];
 const noReplay=(_title,rows)=>{
  for(const action of ['preparation','send','reauthorization'])assert.ok(!rows.includes('Review original merge '+action));
  return 'Back';
@@ -22,7 +23,7 @@ for(const mode of ['prepare'])test('execution exhaustion holds '+mode+' before c
 });
 for(const mode of ['close','source'])test('held current evidence reprepare '+mode+' cannot allocate a late run or spend',async t=>{
  const f=await world(t),entered=Promise.withResolvers(),release=Promise.withResolvers(),actual=f.c.changes.currentEvidence.bind(f.c.changes),beforeRuns=f.c.store.all('SELECT * FROM runs ORDER BY rowid'),beforeBudget=f.c.store.all('SELECT * FROM budgets ORDER BY rowid'),original=f.c.store.one('SELECT * FROM effect_operations WHERE id=?',f.original.operationId),requests=f.native.requests.length;
- f.c.changes.currentEvidence=async id=>{entered.resolve();await release.promise;return actual(id);};const h=readCommand(f,picks('prepare'),[f.credential]),pending=h.run();void pending.catch(()=>{});await entered.promise;let closing;if(mode==='close')closing=h.ui.close();else f.c.store.run("UPDATE sources SET raw=raw||' changed' WHERE id=(SELECT source FROM works WHERE id=?)",f.workId);release.resolve();await assert.rejects(pending,error=>error.message.includes(f.original.operationId));await(closing??h.ui.close());assert.deepEqual(f.c.store.all('SELECT * FROM runs ORDER BY rowid'),beforeRuns);assert.deepEqual(f.c.store.all('SELECT * FROM budgets ORDER BY rowid'),beforeBudget);assert.deepEqual(f.c.store.one('SELECT * FROM effect_operations WHERE id=?',f.original.operationId),original);assert.equal(f.native.requests.length,requests);f.native.pass();
+ f.c.changes.currentEvidence=async id=>{entered.resolve();await release.promise;return actual(id);};const h=readCommand(f,picks('prepare'),[f.credential]),pending=h.run();await waitForStep(pending,entered.promise);let closing;if(mode==='close')closing=h.ui.close();else f.c.store.run("UPDATE sources SET raw=raw||' changed' WHERE id=(SELECT source FROM works WHERE id=?)",f.workId);release.resolve();await assert.rejects(pending,error=>error.message.includes(f.original.operationId));await(closing??h.ui.close());assert.deepEqual(f.c.store.all('SELECT * FROM runs ORDER BY rowid'),beforeRuns);assert.deepEqual(f.c.store.all('SELECT * FROM budgets ORDER BY rowid'),beforeBudget);assert.deepEqual(f.c.store.one('SELECT * FROM effect_operations WHERE id=?',f.original.operationId),original);assert.equal(f.native.requests.length,requests);f.native.pass();
 });
 test('a rejection status requires a single attributed native PUT on the original PR',async t=>{
  const f=await world(t), id=f.original.operationId;
@@ -36,6 +37,26 @@ test('a rejection status requires a single attributed native PUT on the original
  }));
  assert.equal(f.c.inspectMerge(id).rejectionStatus,405);
  const requestCount=f.native.requests.length;
+ const inspectRejection=async hasStatus=>{
+  for(const locale of ['en','ko']){
+   const before=snapshot(f.c);
+   let opened=false,shown=false;
+   await browseMerges({locale,guard(){},chooseItems:async(title,rows)=>{
+    assert.equal(rows[0].value,'back');
+    assert.ok(title.includes(uiText(locale,'merge.record.rejectionGuide')));
+    if(opened)return 'back';
+    opened=true;return 'details';
+   },show:async(title,body)=>{
+    assert.equal(title,uiText(locale,'merge.record.details'));
+    assert.ok(body.includes(uiText(locale,'merge.record.rejectionGuide')));
+    assert.equal(body.includes('HTTP 405'),hasStatus);
+    shown=true;
+   }},f.c,id,true);
+   assert.ok(shown);
+   assert.equal(snapshot(f.c),before);
+  }
+ };
+ await inspectRejection(true);
  const row=f.c.store.one("SELECT * FROM effect_receipts WHERE operation=? AND kind='merge-send'",id);
  const update=data=>f.c.store.run('UPDATE effect_receipts SET data=? WHERE id=?',data,row.id);
  const expectNoStatus=()=>{
@@ -58,6 +79,7 @@ test('a rejection status requires a single attributed native PUT on the original
   expectNoStatus();
  }
  update('malformed');expectNoStatus();
+ await inspectRejection(false);
  update(row.data);
  f.c.store.run("UPDATE effect_receipts SET kind='other' WHERE id=?",row.id);expectNoStatus();
  f.c.store.run("UPDATE effect_receipts SET kind='merge-send' WHERE id=?",row.id);

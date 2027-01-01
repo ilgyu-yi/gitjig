@@ -6,12 +6,22 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { openController } from '../../dist/controller/index.js';
+import { goalCommands } from '../../dist/ui/goal-commands.js';
+import { inputCommands } from '../../dist/ui/input-commands.js';
+import { uiText } from '../../dist/ui/i18n.js';
 import { queuedWaitContinuation } from '../../dist/controller/consumed-wait.js';
 import { temporaryDirectory } from '../helpers/temporary-directory.mjs';
 import { failedWaitWorld } from './original-failed-wait-fixture.mjs';
+import { run as runContinuationCrashes } from './goal-continuation-crash-worker.mjs';
+import { bundleTimeoutMs, goalHistoryCaseMs } from '../installation/bundle-timeouts.mjs';
+import { prepareFixtureRelease } from '../installation/fixture-directory.mjs';
+import { runCaseCommand } from '../../tools/feedback-process.mjs';
+
 const coldCli = root => async (...args) => JSON.parse((await promisify(execFile)(process.execPath,
   [process.env.GITJIG_TEST_CLI_ENTRY ?? path.resolve('dist/cli/entry.js'), ...args, '--home', path.join(root, 'home')],
   { timeout: 5000, env: { PATH: process.env.PATH, HOME: root, TMPDIR: root } })).stdout);
+runContinuationCrashes();
+
 test('real process death retains admitted goal attempt and never dispatches on reopen', { timeout: 10000 }, async () => {
   const root = await temporaryDirectory('goal-crash'), home = path.join(root, 'home'), profile = path.join(root, 'model.json'), authPath = path.join(root, 'auth.json'), entered = path.join(root, 'entered.json'), config = path.join(root, 'config.json');
   await fs.writeFile(authPath, JSON.stringify({ openrouter: { type: 'api_key', key: 'DUMMY-CRASH' } }), { mode: 0o600 });
@@ -24,16 +34,67 @@ test('real process death retains admitted goal attempt and never dispatches on r
     let before; for (let i = 0; i < 500; i++) { try { before = JSON.parse(await fs.readFile(entered, 'utf8')); break; } catch {} await new Promise(resolve => setTimeout(resolve, 5)); }
     assert.ok(before, stderr); assert.equal(before.startedAttempts, 1); assert.equal(before.attempts[0].state, 'RUNNING');
     child.kill('SIGKILL'); assert.equal((await ended).signal, 'SIGKILL');
+    c = await openController({ installationHome: home }, { managementOnly: true });
+    const observed = c.inspectGoal(before.goalId);
+    assert.equal(observed.state, 'INTERRUPTED'); assert.equal(observed.startedAttempts, 1);
+    assert.deepEqual(await Promise.race([c.waitGoal(before.goalId), new Promise(resolve => setImmediate(resolve))]), observed,
+      'A read-only controller cannot dispatch or join the dead process');
+    assert.deepEqual(observed.attempts, before.attempts); assert.deepEqual(observed.events, before.events);
+    assert.equal(c.store.one('SELECT state FROM goals WHERE id=?', before.goalId).state, before.state);
+    assert.equal(calls, 0); await c.close(); c = undefined;
     c = await openController({ installationHome: home }); const after = c.inspectGoal(before.goalId);
     assert.equal(after.state, 'INTERRUPTED'); assert.equal(after.startedAttempts, 1); assert.equal(after.attempts[0].runId, before.attempts[0].runId); assert.equal(after.objective, before.objective);
-    assert.equal(after.turnLimit, before.turnLimit); assert.deepEqual(after.criteria, before.criteria); assert.equal(calls, 0); await c.close(); c = undefined;
-    c = await openController({ installationHome: home, managementOnly: true }); assert.equal(c.inspectGoal(before.goalId).startedAttempts, 1); assert.equal(calls, 0);
-    const healthy = c.createGoal({endpoint:'response', conversationId:c.createConversation().conversationId,
-      objective:'Continue inspecting healthy Goals', criteria:['Healthy record remains visible']});
-    const attemptId = after.attempts[0].attemptId;
-    c.store.run("UPDATE goal_attempts SET data='{' WHERE id=?", attemptId);
+    assert.equal(after.turnLimit, before.turnLimit); assert.deepEqual(after.criteria, before.criteria); assert.equal(calls, 0);
+    const {goalId,conversationId,revision}=after, {runId,inputId}=before.attempts[0];
+    const [held]=c.inspectConversationInputs(conversationId);
+    assert.equal(held.state,'RECONCILIATION_REQUIRED');
+    assert.equal(held.interruptedBoundary,'modelAttempt');
+    assert.deepEqual(after.authorInputHold,{inputId,conversationId,runId,workId:held.workId});
     const retainedRows = () => ['goals','goal_attempts','goal_events','conversation_inputs','runs','budgets']
       .map(table => c.store.all('SELECT * FROM '+table+' ORDER BY rowid'));
+    const stopped=retainedRows();
+    for(const locale of ['en','ko']){
+      const base={controller:c, locale:()=>locale, isCurrent:()=>true, notice(){}};
+      let overview,details,request;
+      const [inputs]=inputCommands({...base,choose:async(_,rows)=>request?undefined:rows[0],
+        show:async(_,text)=>{request=text;},retry:()=>assert.fail('Unknown delivery is not replayable')});
+      const [goal]=goalCommands({...base,resolve:async()=>assert.fail('The original request takes precedence over model selection'),
+        inputs:target=>inputs.run('',target),
+        choose:async(title,rows)=>{
+          if(overview)return uiText(locale,'goal.close');
+          overview={title,rows};return uiText(locale,'goal.details');
+        },show:async(_,text)=>{details=text;}});
+      await goal.run('inspect',conversationId);
+      assert.ok(overview.title.includes(uiText(locale,'goal.authorInputHeld')));
+      assert.ok(overview.rows.includes(uiText(locale,'goal.inspectInputs')));
+      assert.ok(!overview.rows.includes(uiText(locale,'goal.resume')));
+      assert.ok(details.includes(uiText(locale,'goal.authorInputDetails',after.authorInputHold)));
+      await goal.run(locale==='en'?'resume':'start',conversationId);
+      assert.ok(request.includes(uiText(locale,'input.recoveryAbrupt.modelAttempt')));
+      for(const id of [inputId,runId,held.workId])assert.ok(request.includes(id));
+    }
+    assert.throws(()=>c.startGoal({goalId,expectedRevision:revision,model:{provider:'unused',modelId:'unused'}}),
+      error=>error.code==='NATIVE_INPUT_RECOVERY_REQUIRED' && error.workId===held.workId && error.runId===runId);
+    assert.deepEqual(retainedRows(),stopped);
+    await c.close(); c=undefined;
+    const cli=coldCli(root);
+    await assert.rejects(cli('goal','resume','--goal',goalId,'--revision',String(revision),
+      '--input',inputId,'--model-profile',path.join(root,'missing.json')),error=>{
+      const fault=JSON.parse(error.stderr.trim().split('\n').at(-1));
+      return error.code===2 && fault.error==='NATIVE_INPUT_RECOVERY_REQUIRED' && fault.message.includes(inputId) &&
+        fault.workId===held.workId && fault.runId===runId && fault.recovery.includes('conversation inputs --conversation '+conversationId);
+    });
+    const reopened=await cli('goal','inspect','--goal',goalId);
+    assert.deepEqual(reopened.authorInputHold,after.authorInputHold);
+    assert.deepEqual(reopened.pendingConversationInputIds,[inputId]);
+    c=await openController({installationHome:home});
+    assert.deepEqual(retainedRows(),stopped);
+    const healthy = c.createGoal({endpoint:'response', conversationId:c.createConversation().conversationId,
+      objective:'Continue inspecting healthy Goals', criteria:['Healthy record remains visible']});
+    await c.close(); c = await openController({ installationHome: home }, { managementOnly: true });
+    assert.equal(c.inspectGoal(before.goalId).startedAttempts, 1); assert.equal(calls, 0);
+    const attemptId = after.attempts[0].attemptId;
+    c.store.run("UPDATE goal_attempts SET data='{' WHERE id=?", attemptId);
     const original = retainedRows();
     await c.close(); c = undefined;
     const listed = await coldCli(root)('goal','list');
@@ -41,13 +102,85 @@ test('real process death retains admitted goal attempt and never dispatches on r
     const unavailable = listed.find(goal => goal.goalId === before.goalId);
     assert.equal(unavailable.state, 'UNAVAILABLE');
     assert.ok(unavailable.reason.includes(attemptId));
-    c = await openController({ installationHome: home, managementOnly: true });
+    c = await openController({ installationHome: home });
     assert.throws(() => c.startGoal({goalId:before.goalId, expectedRevision:after.revision, model:{provider:'unused',modelId:'unused'}}),
       {code:'GOAL_RECORD_UNAVAILABLE', message:`Retained Goal ${before.goalId} attempt ${attemptId} is unreadable`});
     assert.deepEqual(retainedRows(), original);
     assert.equal(calls, 0);
     passed = true;
   } finally { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); await ended; await c?.close(); globalThis.fetch = oldFetch; if (passed) await fs.rm(root, { recursive: true, force: true }); else console.error('Preserved goal crash fixture: ' + root); }
+});
+
+test('a lost reviewer host keeps its unresolved input visible and never offers to replay it', { timeout: 20000 }, async t => {
+  const root = await temporaryDirectory('reviewer-crash'), home = path.join(root, 'home'), profile = path.join(root, 'model.json');
+  const authPath = path.join(root, 'auth.json'), config = path.join(root, 'config.json'), entered = path.join(root, 'entered.json');
+  let c, passed = false;
+  t.after(async () => {
+    await c?.close();
+    if (passed) await fs.rm(root, {recursive:true,force:true});
+    else t.diagnostic('Retained interrupted reviewer fixture: ' + root);
+  });
+  const review = 'Verify both original charges';
+  await fs.writeFile(authPath, JSON.stringify({openrouter:{type:'api_key',key:'DUMMY-CRASH'}}), {mode:0o600});
+  await fs.writeFile(profile, JSON.stringify({provider:'openrouter',modelId:'openai/gpt-4.1-mini',native:{kind:'pi-stored',credentialType:'api_key',authPath}}), {mode:0o600});
+  await fs.writeFile(config, JSON.stringify({home,profile,entered,review}));
+  await assert.rejects(promisify(execFile)(process.execPath, [path.resolve('tests/controller/goal-crash-child.mjs'),config],
+    {timeout:10000}), {code:73});
+  const before = JSON.parse(await fs.readFile(entered, 'utf8')), original = before.attempts.at(-1);
+  assert.equal(original.kind, 'reviewer');
+  assert.equal(original.data.report.findings[0].description, review);
+  const cli = coldCli(root);
+  const cold = await cli('goal', 'inspect', '--goal', before.goalId);
+  assert.equal(cold.state, 'INTERRUPTED');
+  assert.deepEqual(cold.attempts, before.attempts);
+  c = await openController({installationHome:home});
+  const view = c.inspectGoal(before.goalId), id = view.conversationId;
+  assert.equal(view.startedAttempts, 2);
+  assert.equal(view.turnLimit, 2);
+  const retained = () => ['goals','goal_attempts','goal_events','goal_reviews','conversation_inputs','runs','budgets']
+    .map(table => c.store.all('SELECT * FROM '+table+' ORDER BY rowid'));
+  const snapshot = retained();
+  const input = c.inspectConversationInputs(original.conversationId).find(i => i.inputId === original.inputId);
+  assert.equal(input.state, 'RECONCILIATION_REQUIRED');
+  assert.equal(input.retryEligible, false);
+  assert.equal(input.withdrawEligible, false);
+  for (const locale of ['en','ko']) {
+    const label = key => uiText(locale,'goal.'+key);
+    let overview, details;
+    const [command] = goalCommands({controller:c,locale:()=>locale,isCurrent:()=>true,notice(){},
+      input:async()=>assert.fail('No input requested'),resolve:async()=>assert.fail('No model lookup'),
+      choose:async(title, rows)=>{
+        if (overview) return label('close');
+        overview = {title,rows};
+        return label('details');
+      }, show:async(_title, text)=>{details=text;}});
+    await command.run('inspect',id);
+    assert.ok(!overview.rows.includes(label('pause')));
+    assert.ok(!overview.rows.includes(label('resume')));
+    assert.ok(overview.title.includes(label('reviewInputHeld')));
+    assert.ok(overview.title.includes(uiText(locale,'goal.turns',{used:2,limit:2})));
+    assert.ok(!overview.title.includes(label('exhaustedExtend')));
+    for (const value of [review,original.conversationId,original.runId,original.inputId,input.workId]) assert.ok(details.includes(value),value);
+    assert.ok(details.includes(uiText(locale,'goal.recordedNext',{value:view.nextAction})));
+    assert.ok(!details.includes(label('pauseFirst')));
+    await command.run('resume',id);
+  }
+  assert.deepEqual(view.reviewInputHold, {inputId:original.inputId,conversationId:original.conversationId,runId:original.runId,workId:input.workId});
+  assert.throws(()=>c.startGoal({goalId:view.goalId,expectedRevision:view.revision,model:{provider:'unused',modelId:'unused'}}),
+    error => error.code==='NATIVE_INPUT_RECOVERY_REQUIRED' && error.runId===original.runId && error.workId===input.workId &&
+      error.message.includes(original.conversationId) && error.recovery.includes('goal inspect'));
+  assert.deepEqual(retained(),snapshot);
+  await c.close(); c = undefined;
+  await assert.rejects(cli('goal','resume','--goal',view.goalId,'--revision',String(view.revision)), error => {
+    const fault = JSON.parse(error.stderr.trim().split('\n').at(-1));
+    return error.code === 2 && fault.error === 'NATIVE_INPUT_RECOVERY_REQUIRED' && fault.runId === original.runId &&
+      fault.workId === input.workId && fault.message.includes(original.conversationId) && fault.recovery.includes(view.goalId);
+  });
+  const reopened = await cli('goal','inspect','--goal',view.goalId);
+  assert.deepEqual(reopened.reviewInputHold,view.reviewInputHold);
+  assert.equal(reopened.startedAttempts,2);
+  assert.deepEqual(reopened.attempts,before.attempts);
+  passed = true;
 });
 
 test('cold CLI reads isolate a damaged Goal and valid recovery records one atomic interruption', { timeout: 15000 }, async t => {
@@ -115,17 +248,17 @@ test('cold CLI reads isolate a damaged Goal and valid recovery records one atomi
   passed = true;
 });
 
-test('cold CLI and terminal retain a queued Goal WAIT across cancellation and history restoration', { timeout: 145000 }, async t => {
+const receiptFile = process.env.GITJIG_CLI_FINAL_BUILD_RECEIPT;
+const historyTimeout = receiptFile ? goalHistoryCaseMs.installed : goalHistoryCaseMs.source;
+test('cold CLI and terminal retain a queued Goal WAIT across cancellation and history restoration', { timeout: historyTimeout }, async t => {
   const root = await temporaryDirectory('goal-queued-author'), home = path.join(root, 'home');
-  const receiptFile = process.env.GITJIG_CLI_FINAL_BUILD_RECEIPT;
-  let passed = false;
-  t.after(async () => {
-    if (passed && !receiptFile) await fs.rm(root, { recursive: true, force: true });
-    else t.diagnostic('Retained queued Goal WAIT fixture: ' + root);
-  });
+  const releaseOnPass = await prepareFixtureRelease(t, root);
+  t.diagnostic('Queued Goal WAIT fixture: ' + root);
   const env = { PATH: '/usr/bin:/bin', HOME: root, TMPDIR: root, LANG: 'C.UTF-8', TERM: 'xterm-256color',
     ...(!receiptFile ? { GITJIG_HOME: home } : {}) };
-  const run = (file, args, timeout = 10000) => promisify(execFile)(file, args, { cwd: root, env, timeout, maxBuffer: 2 ** 20 });
+  const run = (file, args, timeoutMs = bundleTimeoutMs.action) => runCaseCommand(t, file, args, {
+    cwd: root, env, timeoutMs, streamLimit: 2 ** 20,
+  });
   const fixture = await failedWaitWorld(t, { goal: true, fixtureRoot: root });
   const completed = fixture.c.ordinary.h.completed, beforeFresh = completed.beforeFresh;
   completed.beforeFresh = async () => { throw Error('Stop before the queued dependency result can dispatch'); };
@@ -153,7 +286,7 @@ test('cold CLI and terminal retain a queued Goal WAIT across cancellation and hi
   if (receiptFile) {
     const { destination, payloadId } = JSON.parse(await fs.readFile(receiptFile, 'utf8'));
     const activated = JSON.parse((await run(path.join(destination, 'install'),
-      ['activate', '--home', home, '--bundle', destination], 95000)).stdout);
+      ['activate', '--home', home, '--bundle', destination], bundleTimeoutMs.activation)).stdout);
     assert.equal(activated.payloadId, payloadId);
     entry = [path.join(home, 'gitjig')];
     assert.equal(JSON.parse((await run(entry[0], ['health'])).stdout).payloadId, payloadId);
@@ -166,16 +299,17 @@ test('cold CLI and terminal retain a queued Goal WAIT across cancellation and hi
     const file = path.join(root, label + '.json'), output = file + '.terminal';
     await fs.writeFile(file, JSON.stringify({
       command: [...entry, 'conversation', 'ui', '--conversation', fixture.parent],
-      env, steps, database, output, timeoutSeconds: 7
+      env, steps, database, output, timeoutSeconds: bundleTimeoutMs.session / 1000
     }));
-    const result = JSON.parse((await run('/usr/bin/python3', [path.resolve('tests/cli/managed-ui-pty.py'), file])).stdout);
+    const { stdout } = await run('/usr/bin/python3', [path.resolve('tests/cli/managed-ui-pty.py'), file], bundleTimeoutMs.driver);
+    const result = JSON.parse(stdout);
     assert.deepEqual([result.exitCode, result.stages, result.terminalRestored], [0, steps.length, true]);
     return fs.readFile(output, 'utf8');
   };
   const unreadable = "Part of this goal's history is unreadable.";
   const held = await terminal('history-held', [
     { wait: 'INPUT', send: submit('/goal') },
-    { wait: 'End this goal coordination permanently', send: '\r' },
+    { wait: 'End goal coordination permanently', send: '\r' },
     { wait: 'Command cancelled · draft kept', send: submit('\x15/quit') }
   ]);
   assert.ok(held.includes(unreadable));
@@ -191,14 +325,42 @@ test('cold CLI and terminal retain a queued Goal WAIT across cancellation and hi
   const restored = await cli('goal', 'inspect', '--goal', goal.goalId);
   assert.equal(restored.state, 'CANCELLED');
   assert.equal(restored.attempts[0].attemptId, attempt.id);
+  const requests = await cli('conversation', 'inputs', '--conversation', fixture.parent);
+  assert.ok(requests.find(input => input.inputId === inputId).explanation.includes('gitjig goal inspect --goal ' + goal.goalId));
   const visible = await terminal('history-restored', [
     { wait: 'INPUT', send: submit('/goal') },
     { wait: 'Goal · Cancelled', send: '\x1b' },
+    { wait: 'Command cancelled · draft kept', send: submit('\x15/inputs') },
+    { wait: 'Retained requests · separate', send: '\r' },
+    { wait: 'The original goal has ended.', send: '\x1b' },
+    { wait: 'Retained requests · separate', send: '\x1b' },
     { wait: 'Command cancelled · draft kept', send: submit('\x15/quit') }
   ]);
   assert.doesNotMatch(visible, /history is unreadable/);
+  assert.doesNotMatch(visible, /Retry original request|Withdraw original request/);
+  assert.deepEqual(retained(), before);
+  // Activated homes admit only their own launcher. Exercise both localized
+  // controller views directly on the source home.
+  if (!receiptFile) {
+    const reopened = await openController({installationHome: home});
+    try {
+      const held = reopened.inspectConversationInputs(fixture.parent).find(input => input.inputId === inputId);
+      assert.equal(held.retryEligible, false);
+      assert.equal(held.withdrawEligible, false);
+      assert.equal(held.closedWaitGoalId, goal.goalId);
+      for (const locale of ['en', 'ko']) {
+        let viewed;
+        const [inputs] = inputCommands({controller: reopened, locale: () => locale, isCurrent: () => true,
+          choose: async (_, rows) => viewed ? undefined : rows[0],
+          show: async (_, text) => { viewed = text; },
+          retry: () => assert.fail('Closed goal delivery offered as an ordinary request')});
+        await inputs.run('', fixture.parent);
+        assert.ok(viewed.includes(uiText(locale, 'input.closedGoalResult', {goal: JSON.stringify(goal.goalId)})), viewed);
+      }
+    } finally { await reopened.close(); }
+  }
   assert.deepEqual(retained(), before);
   assert.deepEqual(fixture.continuations, []);
   fixture.pass();
-  passed = true;
+  releaseOnPass();
 });

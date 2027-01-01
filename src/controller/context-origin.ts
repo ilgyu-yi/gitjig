@@ -3,6 +3,7 @@ import type { Delegation } from './coordination.js';
 import type { NativeIdentity } from './interaction-types.js';
 import { randomUUID } from 'node:crypto';
 import { contextAdmissionProof } from './context-admission-proof.js';
+import { changeSourceProof } from './change-source-proof.js';
 import { historicalGovernedAssignment, readAssignmentAuthority } from './assignment-recovery-history.js';
 import { hash } from './change-files.js';
 import { ControllerError } from './types.js';
@@ -133,24 +134,24 @@ export function contextBinding(store: Store, cid: string) {
     }
     return { family, root, rootData, origin };
 }
-function healthyWork(store: Store, wid: string) {
+function healthyWork(store: Store, wid: string, cancelledAnchor?: string) {
     const work = store.one('SELECT * FROM works WHERE id=?', wid);
-    if (!work || work.state === 'CANCELLED')
+    if (!work || work.state === 'CANCELLED' && wid !== cancelledAnchor)
         return fail('work ' + wid);
     if (isWorkSettlementUnconfirmed(work.state))
         throw new ContextWorkSettlementHeld(wid);
-    const latest = store.one('SELECT data FROM runs WHERE work=? ORDER BY rowid DESC LIMIT 1', wid);
-    if (store.one("SELECT id FROM capacity_leases WHERE work=? AND state='QUARANTINED'", wid) || latest && String(JSON.parse(latest.data).cleanup ?? '').startsWith('quarantined'))
+    const latest = store.one("SELECT json_extract(data,'$.cleanup') AS cleanup FROM runs WHERE work=? ORDER BY rowid DESC LIMIT 1", wid);
+    if (store.one("SELECT id FROM capacity_leases WHERE work=? AND state='QUARANTINED'", wid) || String(latest?.cleanup ?? '').startsWith('quarantined'))
         throw new ContextWorkSettlementHeld(wid, 'quarantined work');
     return work;
 }
-function healthyFamily(store: Store, family: ContextFamily) {
+function healthyFamily(store: Store, family: ContextFamily, cancelledAnchor?: string) {
     if (!family.budgetAnchorWorkId)
         return;
-    const anchor = healthyWork(store, family.budgetAnchorWorkId);
+    const anchor = healthyWork(store, family.budgetAnchorWorkId, cancelledAnchor);
     if (anchor.lineage !== family.budgetLineage || !family.delegationRootWorkId)
         return fail('anchor lineage ' + anchor.id);
-    healthyWork(store, family.delegationRootWorkId);
+    healthyWork(store, family.delegationRootWorkId, cancelledAnchor);
     for (const kind of ['execution', 'resolution']) {
         const budget = store.one('SELECT * FROM budgets WHERE lineage=? AND kind=?', family.budgetLineage, kind);
         if (!budget || !integer(budget.lim) || budget.lim < 1 || !integer(budget.consumed) || !integer(budget.reserved) ||
@@ -263,12 +264,16 @@ function inheritedRecovery(store: Store, cid: string, origin: ContextOrigin) {
     return recovered?.recovered ? validateRecoveredInheritedAssignment(store, row.assignmentId) : null;
 }
 /** Validate immutable event/epoch operands; no grant or budget is created here. */
-export function validatedContextOrigin(store: Store, cid: string): ContextOrigin | null {
+export function validatedContextOrigin(store: Store, cid: string, resumingOwner?: string): ContextOrigin | null {
     const binding = contextBinding(store, cid);
     if (!binding)
         return null;
     if (!binding.origin) {
-        assertContextExecutionHealth(store, binding);
+        // Only the original owner may restore history while its own family
+        // anchor remains cancelled. Descendants still require a live source.
+        const anchor = binding.family.budgetAnchorWorkId;
+        const owner = anchor && anchor === resumingOwner ? store.one('SELECT data FROM works WHERE id=?', anchor) : null;
+        healthyFamily(store, binding.family, owner && JSON.parse(owner.data).conversation === cid ? resumingOwner : undefined);
         return null;
     }
     const chain = [];
@@ -309,31 +314,62 @@ export function contextWorkMetadata(store: Store, cid: string) {
     const origin = validatedContextOrigin(store, cid);
     return origin ? { contextFamilyRoot: origin.familyRoot, contextOrigin: origin, contextContinuation: continuation(origin) } : {};
 }
-export function contextWorkContinuation(store: Store, wid: string) {
+export function contextWorkContinuation(store: Store, wid: string, resumingOwner?: string) {
+    return readContinuation(store, wid, resumingOwner);
+}
+/** Owner lookup may trace an ordinary reply back to its original managed task.
+ * Never return a historical edge as a live continuation or a delegation. */
+export function ordinarySourcePredecessor(store: Store, wid: string, owner?: { conversationId: string; workId: string }) {
+    const edge = readContinuation(store, wid, undefined, owner);
+    return edge?.kind === 'family-source' ? edge.sourceWorkId : null;
+}
+/** Validate the immutable predecessor claim. Only readContinuation can use it as authority. */
+export function recordedFamilySource(store: Store, work: any, cancelledOwner?: string) {
+    const wid = work.id, data = JSON.parse(work.data);
+    if (Object.hasOwn(data, 'contextOrigin') || data.contextContinuation?.kind !== 'family-source')
+        return fail('family source continuation ' + wid);
+    const edge = data.contextContinuation;
+    fields(edge, ['version', 'kind', 'familyRoot', 'sourceWorkId', 'sourceConversationId', 'sourceEventId', 'effects', 'sourceEpoch']);
+    const binding = contextBinding(store, data.conversation);
+    if (edge.version !== 1 || !id(edge.sourceWorkId) || !id(edge.sourceEventId) || !integer(edge.sourceEpoch) ||
+        !['none', 'original-lineage'].includes(edge.effects) ||
+        !binding || binding.origin || binding.root !== data.conversation || data.contextFamilyRoot !== binding.root ||
+        edge.familyRoot !== binding.root || edge.sourceConversationId !== binding.root || work.predecessor !== edge.sourceWorkId ||
+        edge.sourceWorkId === wid)
+        return fail('family source continuation ' + wid);
+    const prior = healthyWork(store, edge.sourceWorkId, cancelledOwner),
+        event = store.one('SELECT conversation,origin FROM sources WHERE id=?', edge.sourceEventId),
+        proof = event ? JSON.parse(event.origin) : null;
+    if (edge.effects !== 'none' && JSON.parse(prior.data).conversation !== edge.sourceConversationId ||
+        event?.conversation !== binding.root || proof?.kind !== 'controller-family-source-continuation' ||
+        proof.targetWorkId !== wid || proof.familyRoot !== binding.root || !sameJson(proof.contextContinuation, edge))
+        return fail('family source event/epoch ' + wid);
+    return { edge, prior, family: binding.family, event };
+}
+function readContinuation(store: Store, wid: string, resumingOwner?: string, owner?: { conversationId: string; workId: string }) {
     const work = store.one('SELECT * FROM works WHERE id=?', wid);
     if (!work)
         return fail('work ' + wid);
     const data = JSON.parse(work.data);
     const hasOrigin = Object.hasOwn(data, 'contextOrigin'), hasEdge = Object.hasOwn(data, 'contextContinuation');
-    const origin = data.conversation ? validatedContextOrigin(store, data.conversation) : null;
+    const lookup = owner && data.conversation === owner.conversationId && data.kind === 'ordinary-conversation' ? owner : undefined;
+    const origin = data.conversation ? validatedContextOrigin(store, data.conversation,
+        !hasOrigin && !hasEdge && resumingOwner === wid ? wid : lookup?.workId) : null;
     if (!hasOrigin && hasEdge && data.contextContinuation?.kind === 'family-source') {
-        const edge = data.contextContinuation;
-        fields(edge, ['version', 'kind', 'familyRoot', 'sourceWorkId', 'sourceConversationId', 'sourceEventId', 'effects', 'sourceEpoch']);
-        const binding = executionContext(store, data.conversation);
-        if (edge.version !== 1 || !id(edge.sourceWorkId) || !id(edge.sourceEventId) || !integer(edge.sourceEpoch) ||
-            !['none', 'original-lineage'].includes(edge.effects) ||
-            !binding || binding.origin || binding.root !== data.conversation || data.contextFamilyRoot !== binding.root ||
-            edge.familyRoot !== binding.root || edge.sourceConversationId !== binding.root || work.predecessor !== edge.sourceWorkId ||
-            edge.sourceWorkId === wid)
-            return fail('family source continuation ' + wid);
-        const prior = healthyWork(store, edge.sourceWorkId),
-            event = store.one('SELECT conversation,origin FROM sources WHERE id=?', edge.sourceEventId),
-            proof = event ? JSON.parse(event.origin) : null;
-        if (prior.epoch !== edge.sourceEpoch || edge.effects !== 'none' && JSON.parse(prior.data).conversation !== edge.sourceConversationId ||
-            event?.conversation !== binding.root || proof?.kind !== 'controller-family-source-continuation' ||
-            proof.targetWorkId !== wid || proof.familyRoot !== binding.root || !sameJson(proof.contextContinuation, edge))
+        const { edge, prior, family, event } = recordedFamilySource(store, work, lookup?.workId);
+        healthyWork(store, wid, resumingOwner);
+        if (Object.hasOwn(data, 'changeSourceRecovery')) {
+            const recovery = changeSourceProof(store, work, { edge, prior, family, event });
+            return { ...edge as WorkContinuation, recovery };
+        }
+        if (prior.epoch !== edge.sourceEpoch || prior.state === 'CANCELLED') {
+            // A stop or revision can advance the owner task after the reply.
+            // The governed predecessor is resolved independently by ownerChangeRoute.
+            if (lookup?.workId === prior.id && edge.sourceEpoch > 0 && prior.epoch > edge.sourceEpoch &&
+                work.lineage === prior.lineage && JSON.parse(prior.data).conversation === family.rootConversationId)
+                return null;
             return fail('family source event/epoch ' + wid);
-        healthyWork(store, wid);
+        }
         return edge as WorkContinuation;
     }
     if (!hasEdge && store.one("SELECT id FROM sources WHERE json_extract(origin,'$.kind')='controller-family-source-continuation' AND json_extract(origin,'$.targetWorkId')=?",

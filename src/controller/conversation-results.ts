@@ -1,7 +1,8 @@
 import { inspectRecoveredGovernedInterruption } from './assignment-interruption.js';
-import { originalGovernedAssignment, historicalGovernedAssignment, readAssignmentAuthority } from './assignment-recovery-history.js';
+import { interruptedAssignmentCapture } from './change-request.js';
+import { originalGovernedAssignment, historicalGovernedAssignment, interruptedAssignmentInput, readAssignmentAuthority, settledAssignmentInput } from './assignment-recovery-history.js';
 import type { Store } from './store.js';
-import type { ConversationTurnResult, NativeIdentity } from './interaction-types.js';
+import { applicationModelRoles } from '../app/model-roles.js';
 import { captureOrdinaryRoleBinding } from './application-model.js';
 import type { Delegation } from './coordination.js';
 import { coordinatorReportCurrent } from './coordinator-report.js';
@@ -13,17 +14,22 @@ import { parseUniqueJson } from '../workflow/json.js';
 import { unsupportedProjectLinkEntry } from './capture-links.js';
 import { MissingDockerContextError, missingDockerContextRoute } from '../execution/create-rejection.js';
 import { roleRequestLimit, validResponseTimeoutMs } from '../workflow/execution-bounds.js';
-import { rolePresentationStage } from './interaction-types.js';
+import { rolePresentationStage, type ConversationTurnResult, type NativeIdentity } from './interaction-types.js';
 import type { RoleRequestLimitView } from './change-types.js';
 import { providerUsageLimitRole, validProviderReset } from '../workflow/provider-failure.js';
 import { inspectConversationWait, settledConversationWaitActor, type WaitContinuationFailure } from './conversation-progress.js';
-import { workCleanupUnconfirmed } from './work-recovery.js';
+import { ownerCancellationDigest, workCleanupUnconfirmed } from './work-recovery.js';
 import { sameNativeIdentity } from './native-identity.js';
 import { currentAssignmentResultId } from './assignment-result-attempt.js';
 import type { Role } from '../workflow/types.js';
 import { originalCallerRun, runSettlementRows } from './run-census.js';
 import { coordinationBytes } from './coordination-limits.js';
-import { jsonSha256, sha256 } from '../shared/digest.js';
+import { jsonSha256 } from '../shared/digest.js';
+import {
+    boundedPublication, inspectAssignmentResultMetadata, inspectConversationResult, publicationView, recordedAssignmentResult,
+    type Audience, type PublicationReader
+} from './assignment-publication.js';
+export { inspectAssignmentResultMetadata, inspectConversationResult } from './assignment-publication.js';
 import { jsonByteLength } from '../shared/values.js';
 export const coordinatorReportRequiredFailure = 'COORDINATOR_REPORT_REQUIRED: submit an English conversation_report before the final human reply';
 export const ordinaryResponseTimeoutFailure = 'RESPONSE_TIMEOUT: the host response time limit expired before completion. The original run and partial native history are retained; no automatic retry was started.';
@@ -56,6 +62,24 @@ export function coordinationNoticeContent(id: string, stored: ConversationNotice
     return JSON.stringify({ noticeId: id, ...original });
 }
 
+/** An initial role attachment records a link, never a launch outcome.
+ * Later reparenting and ordinary children keep their relationship notice. */
+export function linkedRoleForNotice(s: Store, recipient: string, noticeId: string, notice: ConversationNotice) {
+    if (notice.kind !== 'parent-changed' || notice.oldParentId !== null || notice.newParentId !== recipient ||
+        notice.fromRevision !== 0 || notice.toRevision !== 1 || typeof notice.conversationId !== 'string' ||
+        notice.eventKey !== `parent:${notice.conversationId}:1` || noticeId !== 'notice-' + jsonSha256([recipient, notice.eventKey])) return;
+    const [link, duplicate] = s.all(`SELECT l.role
+        FROM conversation_state c JOIN works w ON w.id=c.work
+        JOIN conversation_inputs i ON i.conversation=c.conversation AND i.work=w.id AND i.source=w.source
+        JOIN role_launches l ON l.id=CASE WHEN json_valid(i.data) THEN json_extract(i.data,'$.launchId') END AND l.work=w.id
+        WHERE c.conversation=? AND i.mode='initial' AND i.generation=1
+        AND CASE WHEN json_valid(c.data) AND json_valid(w.data) THEN
+            l.role=json_extract(c.data,'$.role') AND l.run=json_extract(c.data,'$.runId')
+            AND json_extract(w.data,'$.conversation')=? END LIMIT 2`, notice.conversationId, recipient);
+    if (!link || duplicate) return;
+    return applicationModelRoles.find(role => role === link.role);
+}
+
 export function inspectCoordinationNoticePresentation(s: Store, recipient: string, details: unknown, content: unknown) {
     if (!details || typeof details !== 'object' || typeof content !== 'string' || Buffer.byteLength(content) > coordinationBytes)
         return;
@@ -69,7 +93,7 @@ export function inspectCoordinationNoticePresentation(s: Store, recipient: strin
     if (stored?.eventKey !== eventKey || !['result-ready', 'parent-changed', 'owner-direction-changed'].includes(stored.kind) ||
         coordinationNoticeContent(noticeId, stored) !== content)
         return;
-    return { id: noticeId, kind: stored.kind };
+    return { id: noticeId, kind: stored.kind, linkedRole: linkedRoleForNotice(s, recipient, noticeId, stored) };
 }
 export interface AnswerObservation {
     kind: 'ordinary-answer/v1';
@@ -109,11 +133,6 @@ export interface CoordinatorReportObservation {
         text: string;
     }[];
     textSha256?: string;
-}
-interface Audience {
-    conversationId: string;
-    rootWorkId: string;
-    projectId: string | null;
 }
 /** Must be called in the committing caller's transaction. Delivery is a later, readonly-context action. */
 export function writeNotice(s: Store, target: string, notice: ConversationNotice) {
@@ -261,74 +280,6 @@ export function publishConversationResult(s: Store, cid: string, assignmentId: s
         writeNotice(s, target, { kind: 'result-ready', eventKey: id, conversationId: cid, resultId: id, assignmentId });
     return id;
 }
-type PublicationRow = { id: string; conversation: string; work: string | null; previous: string | null; data: string };
-type PublicationReader = {
-    identity: NativeIdentity;
-    delegation: Delegation;
-};
-function publicationView(s: Store, row: PublicationRow, data: ReturnType<typeof parse>, reader?: PublicationReader) {
-    if (reader) {
-        const { identity, delegation } = reader;
-        if (!Array.isArray(data.audience) || !data.audience.some((a: Audience) => a.conversationId === identity.conversationId &&
-            a.rootWorkId === delegation.rootWorkId && a.projectId === data.projectId))
-            throw Error('Result unavailable or outside captured scope');
-        if (!s.one("SELECT id FROM works WHERE id=? AND state NOT IN ('CANCELLED','UNKNOWN')", delegation.rootWorkId) || data.projectId !== null && !delegation.projectIds.includes(data.projectId))
-            throw Error('Result unavailable or outside captured scope');
-        const producerWork = row.work ? s.one('SELECT project FROM works WHERE id=?', row.work) : null;
-        if (!producerWork || producerWork.project !== data.projectId)
-            throw Error('Result producer binding unavailable');
-    }
-    const view = { resultId: row.id, conversationId: row.conversation, workId: row.work, previous: row.previous, ...data };
-    if (jsonByteLength(view) > coordinationBytes)
-        throw Error('Result exceeds bounded coordination output');
-    return view;
-}
-export function inspectConversationResult(s: Store, resultId: string, reader?: PublicationReader) {
-    const row = s.one('SELECT * FROM conversation_results WHERE id=?', resultId);
-    if (!row)
-        throw Error('Result unavailable or outside captured scope');
-    return publicationView(s, row, parse(row.data), reader);
-}
-
-function boundedPublication(s: Store, assignment: { target: string; work: string | null }, resultId: string): PublicationRow | undefined {
-    const row = s.one(`SELECT id,conversation,work,previous,CASE WHEN length(CAST(data AS BLOB))<=? THEN data END AS data
-        FROM conversation_results WHERE id=?`, coordinationBytes, resultId);
-    if (row?.data && row.conversation === assignment.target && row.work === assignment.work)
-        return row;
-}
-function recordedAssignmentResult(publication: ReturnType<typeof publicationView>,
-    assignment: { id: string; target: string; work: string | null }, resultId: string) {
-    const snapshot = publication.result;
-    if (publication.resultId !== resultId || publication.assignmentId !== assignment.id || publication.conversationId !== assignment.target ||
-        publication.workId !== assignment.work || !snapshot || snapshot.kind !== 'governed-work-observation/v1' || snapshot.workId !== assignment.work ||
-        !Number.isSafeInteger(snapshot.epoch) || snapshot.epoch < 1 || typeof snapshot.phase !== 'string' || typeof snapshot.reviewReady !== 'boolean' ||
-        !/^[a-f0-9]{64}$/.test(publication.publicationHash) ||
-        !['versions', 'launches', 'checks', 'occurrences', 'dispositions'].every(key => Number.isSafeInteger(snapshot.counts?.[key]) && snapshot.counts[key] >= 0))
-        return;
-    const payload = JSON.stringify(snapshot);
-    if (Buffer.byteLength(payload) > 8 * 1024 || sha256(payload) !== publication.publicationHash)
-        return;
-    return { state: 'available' as const, assignmentId: assignment.id, resultId, publicationHash: publication.publicationHash, snapshot };
-}
-
-/** Optional recorded facts for one named status read, never current standing. */
-export function inspectAssignmentResultMetadata(s: Store, assignment: { id: string; target: string; work: string | null }, resultId: unknown,
-    reader: PublicationReader) {
-    const unavailable = {
-        state: 'unavailable' as const, assignmentId: assignment.id,
-        resultId: typeof resultId === 'string' && resultId.length <= 512 ? resultId : null
-    };
-    try {
-        if (!assignment.work || typeof resultId !== 'string' || !resultId || resultId.length > 512) return unavailable;
-        const row = boundedPublication(s, assignment, resultId);
-        if (!row) return unavailable;
-        return recordedAssignmentResult(publicationView(s, row, parseUniqueJson(row.data), reader), assignment, resultId) ?? unavailable;
-    } catch {
-        // Failure of optional presentation cannot hide otherwise readable status
-        // or turn missing evidence into a claim that no work was performed.
-        return unavailable;
-    }
-}
 
 export type DelegatedRequestFailure = {
     assignmentId: string;
@@ -403,7 +354,7 @@ export type DescendantAssignmentStop = NonNullable<RecordedDelegatedResults['dir
 };
 
 function matchesWaitDependency(s: Store, conversationId: string, target: string, assignmentId: string, actor: NativeIdentity,
-    required: boolean, strict = false, cancelled = false, earlierActors: readonly NativeIdentity[] = []) {
+    required: boolean | 'earlier-only', strict = false, cancelled = false, earlierActors: readonly NativeIdentity[] = []) {
     const allowed = strict ? 1 + earlierActors.length : 1024;
     const dependencies = s.all(`WITH retained AS (
         SELECT target,state,data FROM conversation_dependencies WHERE assignment=? AND waiting=?
@@ -425,6 +376,7 @@ function matchesWaitDependency(s: Store, conversationId: string, target: string,
             historical.add(index);
         }
     }
+    if (required === 'earlier-only') return exact === 0 && dependencies.length === historical.size;
     return !required && !dependencies.length || exact === 1;
 }
 
@@ -634,8 +586,8 @@ function waitWorkProof(s: Store, wait: AcceptedWait, target: AcceptedWait['targe
             typeof root !== 'string' || typeof project !== 'string' || captureAudience(s, wait.conversationId, project)?.rootWorkId !== root ||
             path.length && (captureAudience(s, origin, project)?.rootWorkId !== root ||
                 path.some(hop => hop.root !== root || captureAudience(s, hop.target.conversationId, project)?.rootWorkId !== root))) return;
-        const cleanupUnconfirmed = workCleanupUnconfirmed(s, original.work) ||
-            inspectRecoveredGovernedInterruption(s, target.assignmentId)?.cleanupUnconfirmed === true;
+        const interruption = inspectRecoveredGovernedInterruption(s, target.assignmentId);
+        const cleanupUnconfirmed = workCleanupUnconfirmed(s, original.work) || interruption?.cleanupUnconfirmed === true;
         if (!!target.cleanupUnconfirmed !== cleanupUnconfirmed) return;
         const currentResult = currentAssignmentResultId(original.data);
         if (path.length && (!descendantWaitStop(target) || target.state === 'UNAVAILABLE' &&
@@ -657,7 +609,7 @@ function waitWorkProof(s: Store, wait: AcceptedWait, target: AcceptedWait['targe
         if (!matchesWaitDependency(s, wait.conversationId, target.conversationId, target.assignmentId, actor,
             original.data.resultDependency !== false, nestedUnavailable, cancelled, earlierActors)) return;
         const lastRun = path.length ? s.one('SELECT id,phase FROM runs WHERE work=? ORDER BY rowid DESC LIMIT 1', original.work.id) : undefined;
-        const facts = originalStoppedWorkFacts(s, original);
+        const facts = originalStoppedWorkFacts(s, original, interruption);
         return {
             workId: target.workId, proof: jsonSha256([original.proof, facts.evidence]), epoch: original.work.epoch, state: original.work.state,
             ...facts.display,
@@ -671,14 +623,14 @@ function waitWorkProof(s: Store, wait: AcceptedWait, target: AcceptedWait['targe
     } catch { return; }
 }
 
-function originalStoppedWorkFacts(s: Store, original: ReturnType<typeof originalGovernedAssignment>) {
+function originalStoppedWorkFacts(s: Store, original: ReturnType<typeof originalGovernedAssignment>,
+    interruption: ReturnType<typeof inspectRecoveredGovernedInterruption>) {
     const { work, data } = original;
     const change = s.one('SELECT work,epoch,phase,candidate FROM change_state WHERE work=?', work.id);
     const version = typeof change?.candidate === 'string' ? s.one('SELECT id,work,kind,hash FROM change_versions WHERE id=?', change.candidate) : undefined;
     const candidate = !change ? 'unknown' as const : change.candidate === null ? 'absent' as const :
         version?.work === work.id && version.kind === 'candidate' && /^[a-f0-9]{64}$/.test(version.hash) ? 'present' as const : 'unknown' as const;
     const hasInterruption = Object.hasOwn(data, 'recoveredInterruption');
-    const interruption = hasInterruption ? inspectRecoveredGovernedInterruption(s, original.assignment.id) : undefined;
     const launchDiagnostic = interruption?.reason ? { text: interruption.reason, omitted: false } : !hasInterruption &&
         data.launchResultUnavailable === true && typeof data.error === 'string' && data.error.trim()
         ? { text: data.error.slice(0, 4096).replace(/[\uD800-\uDBFF]$/u, ''), omitted: data.error.length > 4096 } : undefined;
@@ -706,15 +658,36 @@ export function inspectDelegatedWaitWork(s: Store, conversationId: string, assig
     }
 }
 
+/** A new direction can leave the earlier dependency pending without adding
+ * one of its own. A missing edge alone cannot establish that choice. */
+function reentryDependency(s: Store, task: { id: string; work: string; target: string }, entry: {
+    actor: NativeIdentity; source: string; inputId: string; resultDependency?: boolean;
+}) {
+    const row = s.one(`SELECT CASE WHEN length(CAST(src.origin AS BLOB))<=65536 THEN src.origin END AS origin
+        FROM conversation_inputs i JOIN sources src ON src.id=i.source AND src.conversation=i.conversation
+        WHERE i.id=? AND i.source=? AND i.work=? AND i.conversation=? AND i.text=src.raw
+        AND i.mode='reentry' AND i.state='CONSUMED' AND json_extract(i.data,'$.assignment')=?
+        AND json_extract(i.data,'$.governedWork')=i.work`, entry.inputId, entry.source, task.work, task.target, task.id);
+    const origin = row?.origin && parseUniqueJson(row.origin) as any;
+    if (origin?.kind !== 'agent-governed-reentry' || origin.originalWork !== task.work || origin.assignmentId !== task.id ||
+        !sameNativeIdentity(origin.actor, entry.actor) || origin.resultDependency !== entry.resultDependency ||
+        entry.resultDependency !== undefined && typeof entry.resultDependency !== 'boolean')
+        throw Error('Original task reentry dependency cannot be verified');
+    return entry.resultDependency;
+}
+
 /** Original direct task custody is independent of a model accepting WAIT or a
- * producer reaching result publication. This proof grants inspection only. */
-function directStoppedAssignmentWork(s: Store, conversationId: string, assignmentId: string) {
+ * producer reaching result publication. A coordinator recovery also requires
+ * the exact interrupted caller and its current stop. It never resumes a task. */
+function directStoppedAssignmentWork(s: Store, conversationId: string, assignmentId: string,
+    input?: { workId: string }) {
     try {
-        const original = historicalGovernedAssignment(s, assignmentId, true), { assignment, work, data, value } = original;
+        const original = historicalGovernedAssignment(s, assignmentId, true, 'direct-stop'), { assignment, work, data, value } = original;
         const caller = s.one(`SELECT id,CASE WHEN length(CAST(data AS BLOB))<=1048576 THEN data END AS data FROM works WHERE id=?`, data.source?.workId);
         const callerData = caller?.data && parseUniqueJson(caller.data) as any;
+        const resultId = currentAssignmentResultId(data);
         if (assignment.source_conversation !== conversationId || !['UNAVAILABLE', 'CANCELLED', 'RECOVERY_READY'].includes(assignment.state) ||
-            assignment.state === 'UNAVAILABLE' && currentAssignmentResultId(data) || data.contextAssignment || data.contextReentry || value.contextOrigin ||
+            !input && assignment.state === 'UNAVAILABLE' && resultId || data.contextAssignment || data.contextReentry || value.contextOrigin ||
             work.predecessor !== null || work.lineage !== work.id ||
             callerData?.kind !== 'ordinary-conversation' || callerData.conversation !== conversationId ||
             callerData.delegation?.rootWorkId !== data.delegationRoot || data.delegation?.rootWorkId !== data.delegationRoot ||
@@ -730,9 +703,31 @@ function directStoppedAssignmentWork(s: Store, conversationId: string, assignmen
         if (assignment.state === 'CANCELLED' && !cancellation) return;
         const recovery = assignment.state === 'RECOVERY_READY' ? readAssignmentAuthority(s, assignmentId, true).proof : undefined;
         if (assignment.state === 'RECOVERY_READY' && !recovery) return;
-        const actor = data.reentries?.at(-1)?.actor ?? data.source;
+        const entries = data.reentries ?? [];
+        if (!Array.isArray(entries) || entries.length > 64) return;
+        const latest = entries.at(-1), actor = latest?.actor ?? data.source;
+        const recoveredInterruption = inspectRecoveredGovernedInterruption(s, assignmentId);
+        const instruction = recoveredInterruption?.recoveryInstruction;
+        if (instruction && instruction.inputId !== latest?.inputId) return;
+        const priorOnly = assignment.state === 'UNAVAILABLE' && latest && (input || latest.resultDependency === false) &&
+            (instruction?.resultDependency ?? reentryDependency(s, assignment, latest)) === false;
+        const strict = !!input || !!priorOnly;
+        const earlier = strict && entries.length ? [data.source, ...entries.slice(0, -1).map(entry => entry.actor)] : [];
         if (!actor || actor.conversationId !== conversationId || !matchesWaitDependency(s, conversationId, assignment.target,
-            assignmentId, actor, data.resultDependency === true, false, ['CANCELLED', 'RECOVERY_READY'].includes(assignment.state))) return;
+            assignmentId, actor, priorOnly ? 'earlier-only' : !!input || data.resultDependency === true,
+            strict, ['CANCELLED', 'RECOVERY_READY'].includes(assignment.state), earlier)) return;
+        const callerInput = input && settledAssignmentInput(s, actor, !!instruction);
+        if (input) {
+            if (assignment.state !== 'UNAVAILABLE' || target.resource !== 'IDLE' || targetData.nativeInputRecovery ||
+                data.delegationRoot !== input.workId || actor.workId !== input.workId ||
+                earlier.some(prior => prior.workId !== input.workId || prior.conversationId !== conversationId || prior.launchId !== null) ||
+                !callerInput || callerInput.state !== 'QUEUED' && !callerInput.withdrawal && callerInput.outcome !== 'delivered') return;
+            if (resultId) {
+                const published = inspectAssignmentResultMetadata(s, assignment, resultId, { identity: actor, delegation: callerData.delegation });
+                if (published.state !== 'available' || published.snapshot.epoch !== work.epoch || published.snapshot.reviewReady ||
+                    published.snapshot.phase !== 'BLOCKED' || published.publicationHash !== jsonSha256(data.result)) return;
+            } else if (data.launchResultUnavailable !== true) return;
+        }
         const runs = runSettlementRows(s, work.id);
         const launches = s.all(`WITH retained AS (SELECT id,status,data FROM role_launches WHERE work=? ORDER BY rowid LIMIT 1025)
             SELECT id,status,CASE WHEN length(CAST(data AS BLOB))<=1048576 AND
@@ -745,13 +740,16 @@ function directStoppedAssignmentWork(s: Store, conversationId: string, assignmen
             capacity.some(lease => ['QUEUED', 'ADMITTED', 'SETTLING'].includes(lease.state)) ||
             budgets.some(budget => Number.isSafeInteger(budget.reserved) && budget.reserved > 0)) return;
         const clean = (cleanup: unknown) => ['removed', 'not-allocated', 'unbound'].includes(cleanup as string);
-        let cleanupUnconfirmed = workCleanupUnconfirmed(s, work) ||
-            inspectRecoveredGovernedInterruption(s, assignmentId)?.cleanupUnconfirmed === true || target.resource === 'UNKNOWN' || !runs.length ||
+        let cleanupUnconfirmed = workCleanupUnconfirmed(s, work) || target.resource === 'UNKNOWN' || !runs.length ||
             runs.length > 1024 || launches.length > 1024 || capacity.length > 1024 || budgets.length !== 2 ||
             budgets.some(budget => !Number.isSafeInteger(budget.reserved) || budget.reserved !== 0) ||
             capacity.some(lease => !['RELEASED', 'CANCELLED'].includes(lease.state));
         for (const run of runs) {
             const metadata = run.data && parseUniqueJson(run.data) as any;
+            // The original assignment proof already checked the exact failed
+            // capture receipt. No role or execution scope existed at this cut.
+            if (run.phase === 'INTERRUPTED' && metadata?.cleanup === 'not-allocated' && !launches.length &&
+                !capacity.length && interruptedAssignmentCapture(s, assignmentId, work.id)) continue;
             if (!metadata || run.phase !== 'SETTLED' || run.reservation !== 'consumed' || !clean(metadata.cleanup)) cleanupUnconfirmed = true;
         }
         for (const launch of launches) {
@@ -761,15 +759,40 @@ function directStoppedAssignmentWork(s: Store, conversationId: string, assignmen
         // Canonical recovered interruption has its own typed census proof. Do
         // not turn an INTERRUPTED terminal run or unrelated large retained role
         // metadata into unknown cleanup after that same proof established it.
-        const recoveredInterruption = inspectRecoveredGovernedInterruption(s, assignmentId);
         if (recoveredInterruption) cleanupUnconfirmed = recoveredInterruption.cleanupUnconfirmed;
-        const facts = originalStoppedWorkFacts(s, original);
+        const facts = originalStoppedWorkFacts(s, original, recoveredInterruption);
+        if (input && !resultId && !facts.display.launchDiagnostic) return;
         return {
-            workId: work.id, proof: jsonSha256([original.proof, assignment, work, target, runs, launches, capacity, budgets, facts.evidence, caller, recovery]),
+            workId: work.id, proof: jsonSha256([original.proof, assignment, work, target, runs, launches, capacity, budgets, facts.evidence, caller, recovery,
+            ...(callerInput ? [callerInput] : [])]),
+            ...(callerInput ? { callerInput } : {}),
             epoch: work.epoch, state: work.state, cleanupUnconfirmed,
             ...facts.display,
             ...(cancellation ? { cancellation } : {}), ...(data.launchResultUnavailable === true ? { launchFailed: true as const } : {})
         };
+    } catch { return; }
+}
+
+/** A stopped task belongs to its interrupted request until explicit withdrawal.
+ * No WAIT is consumed and the result obligations stay pending. */
+export function interruptedCoordinatorStops(s: Store, conversationId: string, workId: string,
+    reasons: readonly string[], busy: (work: string) => boolean) {
+    if (!reasons.length || reasons.some(reason => !reason.startsWith('dependency:'))) return;
+    try {
+        if (inspectConversationWait(s, conversationId)) return;
+        const edges = s.all(`SELECT id,assignment FROM conversation_dependencies WHERE waiting=? AND state='PENDING'
+            ORDER BY id`, conversationId);
+        if (edges.length !== reasons.length) return;
+        const stops = [];
+        for (const id of new Set(edges.map(edge => edge.assignment))) {
+            const stopped = directStoppedAssignmentWork(s, conversationId, id, { workId });
+            if (!stopped?.callerInput || stopped.cleanupUnconfirmed || busy(stopped.workId)) return;
+            stops.push({
+                proof: stopped.proof, workId: stopped.workId as string,
+                queuedInput: stopped.callerInput.state === 'QUEUED' ? stopped.callerInput.id : null
+            });
+        }
+        return stops;
     } catch { return; }
 }
 
@@ -821,19 +844,7 @@ function collectDirectAssignmentStops(s: Store, conversationId: string, result: 
 
 function originalOwnerCancellation(s: Store, original: ReturnType<typeof originalGovernedAssignment>) {
     const { data, work } = original;
-    if (typeof data.cancellationSource !== 'string' || !['CANCELLED', 'UNKNOWN', 'QUARANTINED'].includes(work.state)) return;
-    const source = s.one(`SELECT id,origin,raw FROM sources WHERE id=? AND conversation IS NULL
-        AND length(CAST(origin AS BLOB))<=65536 AND length(CAST(raw AS BLOB))<=131072 AND length(trim(raw))>0`, data.cancellationSource);
-    const origin = source?.origin && parseUniqueJson(source.origin) as any;
-    const requested = origin?.requestedWork;
-    if (origin?.kind !== 'owner-task-cancel' || !Number.isSafeInteger(origin.uid) || origin.uid !== process.getuid?.() ||
-        requested?.version !== 1 || requested.id !== work.id || requested.sourceId !== work.source ||
-        requested.toEpoch !== work.epoch || requested.toState !== work.state || !Number.isSafeInteger(requested.fromEpoch) ||
-        requested.fromEpoch < 1 || !['ACTIVE', 'DELIVERED', 'INTERRUPTED', 'CANCELLED', 'UNKNOWN', 'QUARANTINED'].includes(requested.fromState) ||
-        requested.fromEpoch + (requested.fromState === 'CANCELLED' ? 0 : 1) !== requested.toEpoch) return;
-    const expectedState = ['UNKNOWN', 'QUARANTINED'].includes(requested.fromState) ? requested.fromState : 'CANCELLED';
-    if (requested.toState !== expectedState) return;
-    return jsonSha256(source);
+    return ownerCancellationDigest(s, work, data.cancellationSource);
 }
 /** Owner view of original receiver-bound publications, never current action eligibility. */
 function directRecordedDelegatedResults(s: Store, conversationId: string): RecordedDelegatedResults {
@@ -970,7 +981,8 @@ function directRecordedDelegatedResults(s: Store, conversationId: string): Recor
                 !runData.attainedNative || runData.ordinaryRoleBinding?.sourceRunId !== actor.runId ||
                 runData.ordinaryRoleBinding?.conversationId !== conversationId ||
                 !Number.isSafeInteger(actor.generation) || actor.generation < 1 || !ownerInput || ownerInput.conversation !== conversationId ||
-                ownerInput.work !== actor.workId || ownerInput.generation !== actor.generation || ownerInput.state !== 'CONSUMED')
+                ownerInput.work !== actor.workId || (ownerInput.generation !== actor.generation || ownerInput.state !== 'CONSUMED') &&
+                (data.delegationRoot !== actor.workId || data.contextAssignment || data.contextReentry || !interruptedAssignmentInput(s, actor)))
                 throw Error('Original assigning run/input correspondence unavailable');
 
             const parent = s.one(`SELECT CASE WHEN length(CAST(data AS BLOB))<=1048576 THEN data ELSE NULL END AS data
@@ -1744,7 +1756,7 @@ export async function inspectConversationResultDetail(s: Store, home: string,
                 : 'governed-work-detail-page/v1',
             resultId: request.resultId, fingerprint: result.detailRef.sha256,
             bytes: result.detailRef.bytes, cursor, nextCursor: next === result.detailRef.bytes ? null : next, encoding: 'utf8',
-            text: new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(offset, end))
+            text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(offset, end))
         };
         if (jsonByteLength(page) <= 8 * 1024) return page;
         end = offset + Math.floor((end - offset) * 0.75);

@@ -25,7 +25,7 @@ function session(reader: Pick<CapabilityReader, 'observePublicationCapability'>,
         invokePreparedPublication: publisher.invokePreparedPublication.bind(publisher), reconcilePublication: publisher.reconcilePublication.bind(publisher)
     });
 }
-/** Captures one credential once. Production publication remains physically disabled. */
+/** Bind capability reads and publication to one credential under the public personal-owner profile. */
 export function openPublicationSession(options: {
     token: string;
     limits?: Partial<ReadLimits>;

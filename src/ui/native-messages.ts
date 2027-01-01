@@ -1,11 +1,10 @@
-import type { AgentSession } from '@earendil-works/pi-coding-agent';
 type AgentMessage = AgentSession['messages'][number];
 type ToolResultMessage = Extract<AgentMessage, { role: 'toolResult' }>;
 import {
     UserMessageComponent, AssistantMessageComponent, ToolExecutionComponent, BashExecutionComponent, CustomMessageComponent,
-    BranchSummaryMessageComponent, CompactionSummaryMessageComponent,
+    BranchSummaryMessageComponent, CompactionSummaryMessageComponent, type AgentSession, type ToolRenderers,
+    type TruncationResult
 } from '@earendil-works/pi-coding-agent';
-import type { ToolRenderers, TruncationResult } from '@earendil-works/pi-coding-agent';
 import { Container, Text, TruncatedText, type TUI } from '@earendil-works/pi-tui';
 import { uiText, type UiLocale } from './i18n.js';
 // Conversation text is shown as text: terminal commands and other controls never reach the terminal. Display only.

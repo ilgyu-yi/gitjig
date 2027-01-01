@@ -1,11 +1,10 @@
-import { mergeBranchName as ref } from './github-merge-protocol.js';
+import { mergeBranchName as ref, mergeCommitId, type NativeMergeResult } from './github-merge-protocol.js';
 import { randomUUID } from 'node:crypto';
-import { nativeJsonTransport, type NativeJsonTransport, type ReadLimits, type ReadResponse } from './github-transport.js';
+import { checkGitHubRead, githubReadSignal, hostedOperationSignal, nativeJsonTransport, repositoryReadDefaults, type NativeJsonTransport, type ReadLimits, type ReadResponse } from './github-transport.js';
 import { GitHubReadClient } from './github-read-client.js';
 import { createNativePublicMergePolicyObserver, policyReadLimits } from './github-policy.js';
 import { ordinaryMergeRequirements, type OrdinaryMergeRequirements } from './github-merge-policy.js';
 import { policyCanonical, policyHash, policyId, policyObject, policyText } from './github-policy-schema.js';
-import { mergeCommitId, type NativeMergeResult } from './github-merge-protocol.js';
 import { createNativeRepositoryWriterObserver, type CapabilityTarget } from './github-capability.js';
 export interface NativeMergeIdentity {
     expectedUserId: number;
@@ -96,27 +95,37 @@ class OrdinaryMergeSession {
     readonly credentialSessionId = randomUUID();
     private stopped = new AbortController();
     private tasks = new Set<Promise<unknown>>();
-    constructor(private readonly start: NativeJsonTransport, private readonly limits: ReadLimits) {}
+    private readonly preparationLimits: Pick<ReadLimits, 'pages' | 'collectionBytes'>;
+    constructor(private readonly start: NativeJsonTransport, private readonly limits: ReadLimits, selected?: Partial<ReadLimits>) {
+        // One policy observation and three independent lists (reviews, statuses,
+        // checks), plus two PR reads, one commit and up to two comparisons.
+        // An explicit operation cap still covers every request, including rechecks.
+        this.preparationLimits = Object.freeze({
+            pages: selected?.pages ?? 4 * repositoryReadDefaults.pages + 5,
+            collectionBytes: selected?.collectionBytes ?? 4 * repositoryReadDefaults.collectionBytes + 5 * repositoryReadDefaults.responseBytes
+        });
+    }
     private own<T>(task: Promise<T>): Promise<T> {
         this.tasks.add(task);
         void task.finally(() => this.tasks.delete(task)).catch(() => {});
         return task;
     }
     async close() { this.stopped.abort(); await Promise.allSettled([...this.tasks]); }
-    private operation(signal?: AbortSignal) {
-        const combined = AbortSignal.any([this.stopped.signal, ...(signal ? [signal] : []), AbortSignal.timeout(30000)]), receipts: MergeNativeReceipt[] = [];
+    private operation(signal?: AbortSignal, budget: Pick<ReadLimits, 'pages' | 'collectionBytes'> = this.limits) {
+        const combined = hostedOperationSignal(githubReadSignal([this.stopped.signal, signal]));
+        const receipts: MergeNativeReceipt[] = [];
         let requests = 0, bytes = 0;
         const native: NativeJsonTransport = (url, request, nested) => {
-            combined.throwIfAborted();
-            nested?.throwIfAborted();
-            if (url.origin !== origin || url.username || url.password || url.hash || requests >= this.limits.pages)
+            checkGitHubRead(combined);
+            checkGitHubRead(nested);
+            if (url.origin !== origin || url.username || url.password || url.hash || requests >= budget.pages)
                 throw Error('Native merge origin or operation request bound unavailable');
             requests++;
-            const started = this.start(url, request, AbortSignal.any([combined, ...(nested ? [nested] : [])]));
+            const started = this.start(url, request, githubReadSignal([combined, nested]));
             return {
                 handoff: started.handoff, response: started.response.then(response => {
                     bytes += response.bodyBytes;
-                    if (bytes > this.limits.collectionBytes)
+                    if (bytes > budget.collectionBytes)
                         throw Error('Native merge operation response bound exceeded');
                     receipts.push({
                         route: url.pathname + url.search, method: request.method, status: response.status, bodyHash: response.bodyHash,
@@ -129,12 +138,22 @@ class OrdinaryMergeSession {
         const reader = new GitHubReadClient(origin, (url, abort) => native(url, { method: 'GET' }, abort).response, this.limits);
         return { native, reader, signal: combined, receipts };
     }
-    private async authority(value: NativeMergeIdentity, op: ReturnType<OrdinaryMergeSession['operation']>) {
-        const observed = await createNativeRepositoryWriterObserver((url, signal) => op.native(url, { method: 'GET' }, signal).response,
-            this.limits.requestTimeoutMs)
+    private async authority(value: NativeMergeIdentity, op: ReturnType<OrdinaryMergeSession['operation']>, guard?: () => void) {
+        // The capability reader reports transport exceptions as unknown authority. Preserve a
+        // local refusal separately so a stale review can return to its original form.
+        let refusal: { error: unknown } | undefined;
+        const observed = await createNativeRepositoryWriterObserver(async (url, signal) => {
+            const response = await op.native(url, { method: 'GET' }, signal).response;
+            if (guard) {
+                try { sync(guard); }
+                catch (error) { refusal = { error }; throw error; }
+            }
+            return response;
+        }, this.limits.requestTimeoutMs)
             .observePublicationCapability({ expectedUserId: value.expectedUserId, target: value.target, action: 'merge-pull-request' }, op.signal);
+        if (refusal) throw refusal.error;
         if (observed.state !== 'matched')
-            throw Error('Original native merge account or repository unavailable');
+            throw Error('Original native merge account or repository unavailable: ' + observed.conditions[0]);
     }
     /** Read identity for pre-work target registration; no policy or procedure standing. */
     observeIdentity(input: NativeMergeIdentity, guard: () => void, signal?: AbortSignal) {
@@ -142,7 +161,7 @@ class OrdinaryMergeSession {
             const value = identity(input);
             const op = this.operation(signal);
             sync(guard);
-            await this.authority(value, op);
+            await this.authority(value, op, guard);
             const read = async () => {
                 const response = await op.reader.pullRequest(value.target.owner, value.target.repository, value.pullNumber, op.signal);
                 const row = successful(response), head = policyObject(row.head), base = policyObject(row.base);
@@ -153,10 +172,11 @@ class OrdinaryMergeSession {
                 return { identity: structuredClone(input), head: candidate.expectedHead, base: candidate.expectedBase, sourceHash: checked.sourceHash };
             };
             const before = await read();
-            await this.authority(value, op);
+            sync(guard);
+            await this.authority(value, op, guard);
             const after = await read();
             sync(guard);
-            op.signal.throwIfAborted();
+            checkGitHubRead(op.signal);
             if (policyCanonical(before) !== policyCanonical(after))
                 throw Error('Native PR identity or source changed during registration');
             return { ...after, receipts: op.receipts };
@@ -210,11 +230,11 @@ class OrdinaryMergeSession {
             if (seen.has(id))
                 throw Error('Native PR reviews repeated an identity');
             seen.add(id);
-            if (!['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED', 'PENDING'].includes(String(row.state)))
+            if (typeof row.state !== 'string' || !['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED', 'PENDING'].includes(row.state))
                 throw Error('Native PR review state unavailable');
             if (row.state === 'PENDING' || row.state === 'COMMENTED')
                 continue;
-            const current = { id, state: String(row.state), commit: mergeCommitId(row.commit_id), time: timestamp(row.submitted_at) }, prior = latest.get(user);
+            const current = { id, state: row.state, commit: mergeCommitId(row.commit_id), time: timestamp(row.submitted_at) }, prior = latest.get(user);
             if (!prior || current.time > prior.time || current.time === prior.time && current.id > prior.id)
                 latest.set(user, current);
         }
@@ -310,9 +330,9 @@ class OrdinaryMergeSession {
     prepare(input: NativeMergeSubject, guard: () => void, signal?: AbortSignal, previousHead?: string): Promise<PreparedNativeMerge> {
         return this.own((async () => {
             sync(guard);
-            const value = subject(input), op = this.operation(signal), snapshot = await this.observe(value, op, previousHead);
+            const value = subject(input), op = this.operation(signal, this.preparationLimits), snapshot = await this.observe(value, op, previousHead);
             sync(guard);
-            op.signal.throwIfAborted();
+            checkGitHubRead(op.signal);
             return Object.freeze({
                 fingerprint: snapshot.fingerprint,
                 subject: Object.freeze({ ...value, target: Object.freeze(value.target) }),
@@ -354,7 +374,7 @@ export function openOrdinaryGitHubMergeSession(options: {
     limits?: Partial<ReadLimits>;
 }) {
     const captured = structuredClone(options), limits = policyReadLimits(captured.limits);
-    return Object.freeze(new OrdinaryMergeSession(nativeJsonTransport(captured.token, limits), Object.freeze(limits)));
+    return Object.freeze(new OrdinaryMergeSession(nativeJsonTransport(captured.token, limits), Object.freeze(limits), captured.limits));
 }
 /** Internal owned HTTP fixture only; never a public CLI/model origin or authority option. */
 export function createOwnedOrdinaryMergeSession(options: {
@@ -373,5 +393,5 @@ export function createOwnedOrdinaryMergeSession(options: {
         if (url.origin !== origin)
             throw Error('Owned merge canonical origin differs');
         return native(new URL(url.pathname + url.search, endpoint.origin), request, signal);
-    }, Object.freeze(limits)));
+    }, Object.freeze(limits), captured.limits));
 }

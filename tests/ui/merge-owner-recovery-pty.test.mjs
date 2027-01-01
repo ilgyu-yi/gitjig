@@ -7,7 +7,7 @@ import {recoveredMerge} from '../controller/merge-owner-recovery-fixture.mjs';
 import {execute} from './integration-read-fixture.mjs';
 test('actual terminal separately renews and reauthorizes original with default Back, no native requests or spend and preserved draft',{timeout:25000},async t=>{
  const f=await recoveredMerge(t,{candidate:true}),id=f.original.operationId,file=path.join(f.native.root,'merge-authority-terminal.json'),standing=path.join(f.native.root,'controlled-standing.json'),spent=f.c.store.one("SELECT consumed FROM budgets WHERE lineage=? AND kind='execution'",f.workId).consumed,requests=f.native.requests.length,grant=f.c.store.one('SELECT * FROM effect_delegations WHERE target=?',f.targetId);await fs.writeFile(standing,JSON.stringify({operationId:id,workId:f.workId,evidence:f.evidence}),{mode:0o600});
- const draft='KEEP 한국어',list='Retained PR merges · opening does not resume or send';
+ const draft='KEEP 한국어',list='Retained PR merges · no resume or send';
  const unchanged={sql:'SELECT consumed FROM budgets WHERE lineage=? AND kind=\'execution\'',params:[f.workId],rows:[[spent]]};
  const renewed={sql:'SELECT epoch FROM effect_delegations WHERE id=?',params:[grant.id],rows:[[2]]};
  const reauthorized={sql:'SELECT phase,grant_id,json_extract(data,\'$.grantEpoch\') FROM effect_operations WHERE id=?',params:[id],rows:[['PREPARED',grant.id,2]]};

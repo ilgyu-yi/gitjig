@@ -42,9 +42,14 @@ test('actual project-owned Git helper is rejected before host process creation w
 
 test('source-fit validates ALL held decisions against one tuple before mutation; invalid last decision leaves every hold and old plan',async()=>{
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-fit-batch-'))),source=path.join(root,'source'),home=path.join(root,'home');await fs.mkdir(source);await fs.writeFile(path.join(source,'consumer.txt'),'actual bytes');const c=await openController({installationHome:home});try{await c.registerProject({id:'P',sourceRoot:source});const w=await c.beginChange({projectId:'P',request:'Original R1'}),core=c.changeCore,plan=core.newVersion(w.workId,'plan',null,{plan:{requirements:[{id:'R1',text:'Original retained requirement'}],verification:{checks:[],requiredPaths:[],reviewRoles:[]}}},'fixture-plan');c.store.run('UPDATE change_state SET plan=? WHERE work=?',plan,w.workId);const C=c.createConversation({projectId:'P'});c.store.run('UPDATE conversation_state SET work=? WHERE conversation=?',w.workId,C.conversationId);const first=await c.queueConversationInput({conversationId:C.conversationId,expectedGeneration:0,text:'Owner source A',mode:'idle'}),second=await c.queueConversationInput({conversationId:C.conversationId,expectedGeneration:0,text:'Owner source B',mode:'idle'}),run=c.inspectWork(w.workId).runs[0];c.store.run('INSERT INTO role_launches VALUES(?,?,?,?,?,?,?,?)','fixture-J',w.workId,run.id,'adjudicator',w.epoch,'COMPLETE','none',JSON.stringify({stage:'source-fit'}));const valid=[first,second].map(i=>({inputId:i.inputId,directionRevision:i.directionRevision,impact:'scope-change',reason:'Both actual owner inputs have been considered in one fixture judgment',requirementIds:['R1']}));
+  const held = c.interactionCore.impacts(w.workId);
+  assert.equal(held.length, 2);
+  assert.ok(held.every(input => input.data.effectHold));
   for(const [kind,message] of [
    ['unknown',/unknown requirement/], ['ambiguous',/needs owner clarification/],
-   ['omitted',/omitted actual input/], ['stage',/requires fresh planning/],
+   ['omitted',/must cover exactly the actual held input domain/],
+   // A stage label alone cannot establish a current final adjudication.
+   ['stage',/Current completed final adjudication required for changed-scope planning checkpoint/],
   ]){
    const decisions=structuredClone(valid);
    if(kind==='unknown')decisions[1].requirementIds=['UNKNOWN'];
@@ -54,10 +59,17 @@ test('source-fit validates ALL held decisions against one tuple before mutation;
    const stage=kind==='stage'?'review-adjudication':'source-fit';
    c.store.run('UPDATE role_launches SET data=? WHERE id=?',JSON.stringify({stage}),'fixture-J');
    assert.throws(()=>core.inputDecisions(w.workId,'fixture-J',{inputDecisions:decisions}),message);
-   assert.ok(c.interactionCore.impacts(w.workId).every(i=>i.data.effectHold));
+   assert.deepEqual(c.interactionCore.impacts(w.workId), held);
    assert.equal(c.inspectChange(w.workId).planVersion,plan);
   }
-  c.store.run('UPDATE role_launches SET data=? WHERE id=?',JSON.stringify({stage:'source-fit'}),'fixture-J');core.inputDecisions(w.workId,'fixture-J',{inputDecisions:valid});assert.ok(c.interactionCore.impacts(w.workId).every(i=>!i.data.effectHold));assert.equal(c.inspectChange(w.workId).planVersion,null);assert.equal(c.inspectChange(w.workId).phase,'BASE_CAPTURED');assert.ok(c.inspectChange(w.workId).versions.some(v=>v.id===plan));
+  c.store.run('UPDATE role_launches SET data=? WHERE id=?',JSON.stringify({stage:'source-fit'}),'fixture-J');
+  core.inputDecisions(w.workId,'fixture-J',{inputDecisions:valid});
+  const applied = c.interactionCore.impacts(w.workId);
+  assert.deepEqual(applied.map(input => input.data.decision), valid.map(decision => ({...decision, launch:'fixture-J'})));
+  assert.ok(applied.every(input => input.data.effectHold === false));
+  assert.equal(c.inspectChange(w.workId).planVersion,null);
+  assert.equal(c.inspectChange(w.workId).phase,'BASE_CAPTURED');
+  assert.ok(c.inspectChange(w.workId).versions.some(v=>v.id===plan));
  }finally{await c.close();await fs.rm(root,{recursive:true,force:true});}
 });
 

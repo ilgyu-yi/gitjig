@@ -7,7 +7,8 @@ import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
 import {openController} from '../../dist/controller/index.js';
 import {Store} from '../../dist/controller/store.js';
 import {Goals} from '../../dist/controller/goals.js';
-import {hash} from '../../dist/controller/change-files.js';
+import {validateManifest} from '../../dist/controller/capture.js';
+import {delta,effective,freeze,hash} from '../../dist/controller/change-files.js';
 import {scripted} from './effect-fixture.mjs';
 import {getCurrentTools} from '@earendil-works/pi-ai/compat';
 import {goalCommands} from '../../dist/ui/goal-commands.js';
@@ -69,21 +70,33 @@ test('legacy undeclared endpoint holds before admission and owner selection pres
 });
 
 /** Exact predicate fixtures; currentEvidence authenticity is separately exercised by real workflow lanes. */
-function endpointFacts(t){
+async function endpointFacts(t){
+ const root=await temporaryDirectory('goal-endpoint-capture'),source=path.join(root,'source');
+ t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ await fs.mkdir(source);
+ await fs.writeFile(path.join(source,'B'),'stable');
+ await fs.writeFile(path.join(source,'a'),'before');
+ const base=await freeze(source,path.join(root,'base'),{});
+ await fs.writeFile(path.join(source,'a'),'after');
+ const candidate=await freeze(source,path.join(root,'candidate'),{});
  const s=new Store(':memory:'),goals=new Goals({store:s});t.after(()=>s.close());
  s.run('INSERT INTO sources VALUES(?,?,?,?)','source',null,'{}','Owner request');s.run('INSERT INTO works VALUES(?,?,?,?,?,?,?,?,?,?)','W',null,'source',null,'W','DELIVERED',1,1,null,'{}');
- for(const [id,kind,digest]of [['B','base','base-hash'],['C','candidate','candidate-hash'],['P','plan','plan-hash'],['V','verification','verification-hash']])s.run('INSERT INTO change_versions VALUES(?,?,?,?,?,?,?)',id,'W',kind,null,null,digest,'{}');
+ for(const [id,kind,digest,data] of [
+  ['B','base',base.digest,{manifest:base.manifest}],
+  ['C','candidate',candidate.digest,{manifest:candidate.manifest,delta:delta(base.manifest,candidate.manifest)}],
+  ['P','plan','plan-hash',{}],['V','verification','verification-hash',{}]
+ ])s.run('INSERT INTO change_versions VALUES(?,?,?,?,?,?,?)',id,'W',kind,null,null,digest,JSON.stringify(data));
  s.run('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)','review-run','W',1,1,'SETTLED','none','consumed','{}');
  s.run('INSERT INTO role_launches VALUES(?,?,?,?,?,?,?,?)','review','W','review-run','reviewer',1,'COMPLETE','consumed','{}');s.run('INSERT INTO role_outputs VALUES(?,?,?,?,?)','review-output','review','{}','usable','{}');
  s.run('INSERT INTO check_runs VALUES(?,?,?,?,?,?,?,?)','check','W','review-run','C','V','required','pass','{}');
- const evidence={workId:'W',epoch:1,generation:1,versions:{base:'B',candidate:'C',plan:'P',verification:'V',requirements:null,contracts:'rules'},candidateDigest:'candidate-hash',sourceChainDigest:'source',selectionDigest:'selection',checkIds:['check'],reviewLaunchIds:['review'],dispositionDigest:'dispositions',carryDigest:null,fingerprint:'standing'};
- return{s,goals,evidence};
+ const evidence={workId:'W',epoch:1,generation:1,versions:{base:'B',candidate:'C',plan:'P',verification:'V',requirements:null,contracts:'rules'},candidateDigest:candidate.digest,sourceChainDigest:'source',selectionDigest:'selection',checkIds:['check'],reviewLaunchIds:['review'],dispositionDigest:'dispositions',carryDigest:null,fingerprint:'standing'};
+ return{s,goals,evidence,base,candidate};
 }
-test('reviewed-change endpoint requires a changed current candidate, actual candidate pass and separate usable review',t=>{
- const {s,goals,evidence}=endpointFacts(t),requireEndpoint=()=>goals.assertEndpointEvidence('review-ready-change',[],[evidence]);
+test('reviewed-change endpoint requires a changed current candidate, actual candidate pass and separate usable review',async t=>{
+ const {s,goals,evidence,base,candidate}=await endpointFacts(t),requireEndpoint=()=>goals.assertEndpointEvidence('review-ready-change',[],[evidence]);
  assert.doesNotThrow(requireEndpoint);
- s.run("UPDATE change_versions SET hash='candidate-hash' WHERE id='B'");assert.throws(requireEndpoint,/requires an attributed current governed change/);
- s.run("UPDATE change_versions SET hash='base-hash' WHERE id='B'");
+ s.run("UPDATE change_versions SET hash=? WHERE id='B'",candidate.digest);assert.throws(requireEndpoint,/manifest identity differs/);
+ s.run("UPDATE change_versions SET hash=? WHERE id='B'",base.digest);
  s.run("UPDATE check_runs SET candidate='B' WHERE id='check'");assert.throws(requireEndpoint,/requires an attributed current governed change/);
  s.run("UPDATE check_runs SET candidate='C',status='fail' WHERE id='check'");assert.throws(requireEndpoint,/requires an attributed current governed change/);
  s.run("UPDATE check_runs SET status='pass' WHERE id='check'");s.run("UPDATE role_outputs SET status='unusable' WHERE id='review-output'");assert.throws(requireEndpoint,/requires an attributed current governed change/);
@@ -91,8 +104,27 @@ test('reviewed-change endpoint requires a changed current candidate, actual cand
  assert.doesNotThrow(()=>goals.assertEndpointEvidence('response',[],[]));assert.throws(()=>goals.assertEndpointEvidence(null,[],[]),/undeclared/);
 });
 
-test('landed-change endpoint rejects prepared handoff and requires matching original merged-candidate receipt',t=>{
- const {s,goals,evidence}=endpointFacts(t),link={state:'COMPLETE',work:'W',data:JSON.stringify({operation:'effect-merge',effectOperationId:'merge'})};
+test('a different historical capture order alone cannot complete a development goal',async t=>{
+ const {s,goals,evidence,candidate}=await endpointFacts(t);
+ const {digest,passes,...payload}=candidate.manifest;
+ payload.files=[...payload.files].reverse();
+ const older=validateManifest({...payload,digest:hash(payload),passes});
+ const baseHash=hash(effective(older)),changes=delta(older,candidate.manifest);
+ assert.notEqual(baseHash,candidate.digest);
+ assert.deepEqual(changes.files,[]);
+ s.run("UPDATE change_versions SET hash=?,data=? WHERE id='B'",baseHash,JSON.stringify({manifest:older}));
+ s.run("UPDATE change_versions SET data=? WHERE id='C'",JSON.stringify({manifest:candidate.manifest,delta:changes}));
+ assert.throws(()=>goals.assertEndpointEvidence('review-ready-change',[],[evidence]),/requires an attributed current governed change/);
+});
+
+test('a damaged selected delta cannot become the review evidence for a real change',async t=>{
+ const {s,goals,evidence}=await endpointFacts(t);
+ s.run("UPDATE change_versions SET data=json_set(data,'$.delta.files',json('[]')) WHERE id='C'");
+ assert.throws(()=>goals.assertEndpointEvidence('review-ready-change',[],[evidence]),/delta|candidate/i);
+});
+
+test('landed-change endpoint rejects prepared handoff and requires matching original merged-candidate receipt',async t=>{
+ const {s,goals,evidence}=await endpointFacts(t),link={state:'COMPLETE',work:'W',data:JSON.stringify({operation:'effect-merge',effectOperationId:'merge'})};
  s.run('INSERT INTO effect_targets VALUES(?,?,?)','target',null,'{}');s.run('INSERT INTO effect_delegations VALUES(?,?,?,?,?)','grant','W','target',1,'{}');
  const subject={target:{owner:'owner',repository:'repo'},pullNumber:1,baseRef:'main',headRef:'topic',expectedBase:'a'.repeat(40),expectedHead:'b'.repeat(40),expectedTree:'c'.repeat(40)},handoffMode='owner-github-pr/v1',fingerprint='d'.repeat(64);
  const data={kind:'github-merge',handoffMode,headCommit:subject.expectedHead,subject,nativeFingerprint:fingerprint,evidence};
@@ -109,7 +141,7 @@ test('landed-change endpoint rejects prepared handoff and requires matching orig
 });
 
 test('endpoint preflight preserves original-work diagnosis and rechecks identity after awaited evidence refusal',async t=>{
- const {s,evidence}=endpointFacts(t),link={id:'original-assignment',target:'original-conversation',work:'W',state:'COMPLETE',data:JSON.stringify({operation:'change'})};
+ const {s,evidence}=await endpointFacts(t),link={id:'original-assignment',target:'original-conversation',work:'W',state:'COMPLETE',data:JSON.stringify({operation:'change'})};
  let row={id:'goal',data:JSON.stringify({endpoint:'review-ready-change'}),revision:1},stale=false,changed=false,fail=true;
  const goals=new Goals({store:s,evidence:async()=>{if(changed)row={...row,revision:2};if(fail)throw Error('Required current findings remain pending');return evidence;},assertEvidence(){}});
  goals.row=()=>row;goals.links=()=>[link];goals.assertCurrent=()=>{if(stale)throw Error('Original identity changed');};

@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {Store} from '../../dist/controller/store.js';
 import {inspectConversationWait} from '../../dist/controller/conversation-progress.js';
+import {advancePendingDeliveries, carriedOwnerDelivery} from '../../dist/controller/input-queue.js';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
 import {failedWaitWorld} from './original-failed-wait-fixture.mjs';
 
@@ -40,7 +42,7 @@ test('actual coordinator corrects a conversation ID refusal using the returned a
     f.pass();
 });
 
-test('recorded wait projection follows exact handles and separate ordinal domains without ledger writes', async t => {
+async function recordedWait(t) {
     const root = await temporaryDirectory('wait-projection'), s = new Store(path.join(root, 'state.sqlite'));
     let passed = false;
     t.after(async () => { s.close(); if (passed) await fs.rm(root, {recursive: true, force: true}); else t.diagnostic('Retained '+root); });
@@ -59,6 +61,32 @@ test('recorded wait projection follows exact handles and separate ordinal domain
     for (const [aid,cid] of [['a','A'],['b','B']]) s.run("INSERT INTO conversation_assignments VALUES(?,'C',?,NULL,'QUEUED','{}')",aid,cid);
     s.run("INSERT INTO conversation_dependencies VALUES('dep-b','C','B','b','PENDING','{}')");
     const read = () => inspectConversationWait(s, 'C');
+    return {s, read, data, pass: () => { passed = true; }};
+}
+
+test('a full owner queue keeps the new ordinary wait visible and the last request deliverable', async t => {
+    const {s, read, data, pass} = await recordedWait(t);
+    const ids = Array.from({length: 999}, () => randomUUID());
+    const before = {conversationId:'C', projectId:null, workId:'M', generation:6};
+    s.tx(() => {
+        s.run('INSERT INTO sources VALUES(?,?,?,?)', 'O', 'C', JSON.stringify({kind:'owner-conversation-change',conversationId:'C'}), 'change');
+        s.run('INSERT INTO works VALUES(?,?,?,?,?,?,?,?,?,?)', 'M', null, 'O', null, 'M', 'DELIVERED', 1, 1, null, JSON.stringify({conversation:'C'}));
+        s.run("UPDATE works SET predecessor='M' WHERE id='W'");
+        for (const id of ids)
+            s.run("INSERT INTO conversation_inputs VALUES(?,'C',6,'M','S','QUEUED','idle','question','{}')", id);
+        advancePendingDeliveries(s, before, data, 'W', 'R', 'I', ['I', ...ids]);
+        s.run("UPDATE conversation_state SET data=? WHERE conversation='C'", JSON.stringify(data));
+    });
+    assert.equal(read()?.targets[0].assignmentId, 'a');
+    const last = s.one('SELECT * FROM conversation_inputs WHERE id=?', ids.at(-1));
+    assert.equal(last.generation, before.generation);
+    assert.ok(carriedOwnerDelivery(s, last, {...before, workId:'W', generation:7}, data));
+    pass();
+});
+
+test('recorded wait projection follows exact handles and separate ordinal domains without ledger writes', async t => {
+    const {s, read, data, pass} = await recordedWait(t);
+    const actor = data.sourceIdentity;
     const snapshot = () => JSON.stringify(s.all("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").map(({name})=>[name,s.all('SELECT * FROM '+name+' ORDER BY rowid')]));
     const before = snapshot();
     assert.deepEqual(read(),{conversationId:'C',workId:'W',runId:'R',generation:7,directionRevision:11,targets:[{assignmentId:'a',conversationId:'A',workId:null,state:'QUEUED'}],omitted:0});
@@ -104,7 +132,7 @@ test('recorded wait projection follows exact handles and separate ordinal domain
     assert.equal(read(),undefined,'Ambiguous target metadata beyond the displayed list invalidates the projection');
     s.run("UPDATE conversation_state SET data='{}' WHERE conversation='T63'");
     s.run("UPDATE conversation_assignments SET state='INVALID' WHERE id='h8'"); assert.equal(read(),undefined,'The undisplayed ninth handle must also be valid');
-    passed=true;
+    pass();
 });
 
 for (const resultDependency of [false,true]) test(`actual accepted WAIT projects its original target, dependency=${resultDependency}`,async t=>{

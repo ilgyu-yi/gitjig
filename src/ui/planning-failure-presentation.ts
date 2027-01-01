@@ -1,9 +1,8 @@
 import type { ConversationView } from '../controller/interaction-types.js';
 import { roleRequestLimit } from '../workflow/execution-bounds.js';
 import type { ChangeView, PlanningFailureView, RoleRequestLimitView } from '../controller/change-types.js';
-import type { ProviderUsageLimit } from '../workflow/provider-failure.js';
 import type { Role } from '../workflow/types.js';
-import { providerUsageLimit } from '../workflow/provider-failure.js';
+import { providerUsageLimit, type ProviderUsageLimit } from '../workflow/provider-failure.js';
 import { uiText, type UiLocale } from './i18n.js';
 
 export function rolePresentationLabel(view: Pick<ConversationView, 'role' | 'roleStage'>, locale: UiLocale): string | undefined {

@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {aliasAtHandoff, changeAtHandoff} from './local-branch-handoff.mjs';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { openNativeGit } from '../../dist/effects/index.js';
@@ -18,13 +19,65 @@ const K='user=A0\n'+spacer+'agent=B0\n',S='user=A1\n'+spacer+'agent=B0\n',C='use
 async function fixture(options={}){
  const root=await temporaryDirectory('native-git');fixtures.push(root);const receiver=path.join(root,'receiver.git');await exec(git,['init','--bare','--template=',receiver],{env:env(root)});
  const baseFiles=options.baseFiles??{'file.txt':K,'.gitattributes':'* merge=union\n'};const basis=await commit(root,receiver,baseFiles);await command(root,receiver,['update-ref','refs/heads/main',basis]);
- const client=await openNativeGit({gitBinary:options.gitBinary??git,ownedClientRoot:path.join(root,'client'),...(options.timeout?{commandTimeoutMs:options.timeout}:{})});
+ const client=await openNativeGit({gitBinary:options.gitBinary??git,ownedClientRoot:path.join(root,'client'),...(options.timeout?{commandTimeoutMs:options.timeout}:{}),
+   ...(options.phaseTimeout ? {operationTimeoutMs: options.phaseTimeout} : {})});
  const target=await client.registerLocalTarget({targetId:'owned-local',path:receiver,ref:'refs/heads/main'});await client.fetchLocalBasis(target,basis);
  const source=async(name,files)=>{const live=path.join(root,name),captured=path.join(root,name+'-captured');await fs.mkdir(live,{mode:0o700});for(const [name,value]of Object.entries(files)){const item=typeof value==='string'?{text:value,exec:false}:value;await fs.mkdir(path.dirname(path.join(live,name)),{recursive:true,mode:0o700});await fs.writeFile(path.join(live,name),item.text,{mode:item.exec?0o755:0o644});}const actual=await freeze(live,captured,{});return {live,tree:{versionId:name,...actual,root:captured}};};
  const operationId='O-native';return {root,receiver,basis,client,target,source,operationId,async project(s=S,c=C,extra={}){const a=await source('S',{'file.txt':s,'.gitattributes':'* merge=union\n',...(extra.base??{})}),b=await source('C',{'file.txt':c,'.gitattributes':'* merge=union\n',...(extra.after??{})});const inventory=extra.inventory??['file.txt','.gitattributes'];return {a,b,result:await client.project({operationId,base:a.tree,candidate:b.tree,basisCommit:basis,authorizedDeltaPaths:extra.allowed??['file.txt'],publicationInventory:inventory})};}};
 }
 async function head(f){return (await command(f.root,f.receiver,['rev-parse','refs/heads/main'])).toString().trim();}
 async function healthy(f){const p=await f.project();assert.equal(p.result.kind,'projected',JSON.stringify(p.result));return p;}
+
+test('Git output limits count command bytes before journal JSON escaping', async t => {
+    const root = await temporaryDirectory('native-git-escaped'), binary = path.join(root, 'git-driver');
+    const ownedClientRoot = path.join(root, 'client');
+    let passed = false;
+    t.after(async () => {
+        if (passed) await fs.rm(root, {recursive:true, force:true});
+        else t.diagnostic('Retained Git byte-boundary evidence ' + root);
+    });
+    await fs.writeFile(binary, '#!/bin/sh\n/usr/bin/head -c 30000 /dev/zero >&2\nexec "' + git + '" "$@"\n', {mode:0o700});
+    const profile = {gitBinary:binary, ownedClientRoot, commandTimeoutMs:30000, maxOutputBytes:32768};
+    const client = await openNativeGit(profile);
+    await client.close();
+    const runs = path.join(ownedClientRoot, 'runs');
+    const ids = await fs.readdir(runs);
+    assert.ok(ids.length >= 2);
+    for (const id of ids) {
+        const body = await fs.readFile(path.join(runs, id, 'result.json'));
+        assert.ok(body.length > 2 * profile.maxOutputBytes + 65536);
+        const result = JSON.parse(body);
+        assert.ok(result.stderr.startsWith('\0'.repeat(30000)));
+        assert.equal(result.truncated, false);
+    }
+    const {reconcileOwnedGitProcesses} = await import('../../dist/effects/native-git.js');
+    assert.equal((await reconcileOwnedGitProcesses(ownedClientRoot)).cleanup, 'confirmed');
+    await assert.rejects(openNativeGit({...profile, maxOutputBytes:16384, ownedClientRoot:path.join(root, 'small')}),
+        /Native Git command unavailable/);
+    passed = true;
+});
+
+for (const phaseTimeout of [undefined, 42_789]) {
+  test(`Native Git preserves the ${phaseTimeout ?? 'default'} phase limit through verified tree capture`, async t => {
+    const f = await fixture({phaseTimeout});
+    try {
+      const tree = (await command(f.root, f.receiver, ['rev-parse', f.basis + '^{tree}'])).toString().trim();
+      const phase = t.mock.method(AbortSignal, 'timeout');
+      const timers = t.mock.method(globalThis, 'setTimeout');
+      const capture = await f.client.materializeVerifiedTree(tree, path.join(f.root, 'materialized'));
+      assert.equal(await fs.readFile(path.join(capture.root, 'file.txt'), 'utf8'), K);
+      const expected = phaseTimeout ?? 3_600_000;
+      assert.equal(phase.mock.calls[0].arguments[0], expected);
+      assert.ok(timers.mock.calls.some(call => call.arguments[1] === expected), 'capture worker deadline');
+      for (const {commandId} of capture.commands) {
+        const descriptor = path.join(f.root, 'client', 'runs', commandId, 'descriptor.json');
+        const recorded = JSON.parse(await fs.readFile(descriptor, 'utf8'));
+        assert.equal(recorded.timeoutMs, 600_000);
+        assert.equal(recorded.excerptBytes, 16 * 1024 ** 2);
+      }
+    } finally { await f.client.close(); }
+  });
+}
 
 test('actual S/C/K text projection isolates user line, literal modes/NUL names roundtrip, H parent is real K',async t=>{const f=await fixture({baseFiles:{'file.txt':K,'.gitattributes':'* merge=union\n','remove.txt':'old\n'}});try{
  const a=await f.source('S',{'file.txt':S,'.gitattributes':'* merge=union\n','remove.txt':'old\n','.git/config':'captured check context\n'}),b=await f.source('C',{'file.txt':C,'.gitattributes':'* merge=union\n','-new\tline\nfile.txt':{text:'#!/bin/sh\nprintf hello\n',exec:true},'.git/config':'captured check context\n'});
@@ -37,6 +90,87 @@ test('overlap refuses despite project union attribute; unsupported inventory/dir
  const result=await f.client.project({operationId:f.operationId,base:conflict.a.tree,candidate:conflict.b.tree,basisCommit:f.basis,authorizedDeltaPaths:['file.txt'],publicationInventory:['file.txt','.gitattributes','.git/config']});assert.equal(result.kind,'unavailable');assert.match(result.reason,/administration/);
  await fs.appendFile(path.join(conflict.b.tree.root,'file.txt'),'drift');const drift=await f.client.project({operationId:f.operationId,base:conflict.a.tree,candidate:conflict.b.tree,basisCommit:f.basis,authorizedDeltaPaths:['file.txt'],publicationInventory:['file.txt','.gitattributes']});assert.equal(drift.kind,'unavailable');assert.match(drift.reason,/changed/);assert.equal(await head(f),f.basis);
  }finally{await f.client.close();}});
+
+test('a linked checkout holds only its own receiver branch up to the Git launch boundary', async t => {
+    const f = await fixture();
+    try {
+        const p = await healthy(f);
+        const candidate = await f.client.buildIntegration({
+            operationId: f.operationId, head: p.result.receipt.projectedCommit, expectedBase: f.basis
+        });
+        assert.equal(candidate.kind, 'candidate');
+        const input = { operationId: f.operationId, target: f.target, expectedBase: f.basis, integrationCommit: candidate.commit };
+        const prepare = () => f.client.prepareForwardSend(input, t.signal);
+        const linked = path.join(f.root, 'linked');
+        const run = (...args) => command(f.root, f.receiver, args);
+        const contribute = (...args) => execFileSync(git, ['-C', linked, ...args], { env: env(f.root), stdio: 'pipe' });
+        const select = branch => contribute('switch', branch);
+        await run('symbolic-ref', 'HEAD', f.target.ref);
+        await run('worktree', 'add', '-b', 'other', linked, f.basis);
+        const first = await prepare();
+        select('main');
+        await assert.rejects(prepare(), /checked out in a linked worktree/);
+        assert.equal((await f.client.observeLocalRef(f.target)).commit, f.basis);
+        const read = await f.client.reconcileForward(input);
+        assert.equal(read.kind, 'unknown');
+        assert.equal(read.targetCommit, f.basis);
+        assert.match(read.reason, /does not prove the operation integration is contained/);
+        const refused = await f.client.spawnPreparedForwardSend(first);
+        assert.equal(refused.handoff, 'not-started');
+        assert.match(refused.reason, /linked worktree/);
+        select('other');
+        const second = await prepare();
+        await changeAtHandoff(t, () => select('main'), () => f.client.spawnPreparedForwardSend(second));
+        assert.equal(await head(f), f.basis);
+        assert.equal(await fs.readFile(path.join(linked, 'file.txt'), 'utf8'), K);
+        // A bisect and a stopped rebase temporarily detach HEAD but still reserve main.
+        const middle = await commit(f.root, f.receiver, { 'file.txt': S }, f.basis);
+        const tip = await commit(f.root, f.receiver, { 'file.txt': C }, middle);
+        contribute('bisect', 'start', tip, f.basis);
+        assert.equal(contribute('rev-parse', 'HEAD').toString().trim(), middle);
+        await assert.rejects(prepare(), /bisect/);
+        contribute('bisect', 'reset');
+        const unrelated = await commit(f.root, f.receiver, { '.gitattributes': '* -text\n' });
+        assert.throws(() => contribute('rebase', '--root', '--onto', unrelated), /could not apply/i);
+        assert.equal(contribute('rev-parse', 'HEAD').toString().trim(), unrelated);
+        await assert.rejects(prepare(), /rebase/);
+        contribute('rebase', '--abort');
+        select('--detach');
+        const sent = await f.client.spawnPreparedForwardSend(await prepare());
+        assert.equal(sent.handoff, 'started');
+        assert.equal(await head(f), candidate.commit);
+        assert.equal((await run('rev-parse', 'refs/heads/other')).toString().trim(), f.basis);
+    } finally { await f.client.close(); }
+});
+
+test('a symbolic branch at the expected base cannot redirect a prepared local receiver update',async t=>{
+ const f=await fixture();
+ try{
+  const p=await healthy(f),r=await f.client.buildIntegration({operationId:f.operationId,head:p.result.receipt.projectedCommit,expectedBase:f.basis});
+  assert.equal(r.kind,'candidate');
+  const input={operationId:f.operationId,target:f.target,expectedBase:f.basis,integrationCommit:r.commit};
+  const prepared=await f.client.prepareForwardSend(input,new AbortController().signal);
+  const run=(...args)=>command(f.root,f.receiver,args);
+  await run('update-ref','refs/heads/other',f.basis);
+  await run('symbolic-ref',f.target.ref,'refs/heads/other');
+  assert.equal(await head(f),f.basis);
+  const sent=await f.client.spawnPreparedForwardSend(prepared);
+  const other=(await run('rev-parse','refs/heads/other')).toString().trim();
+  assert.deepEqual({handoff:sent.handoff,other},{handoff:'not-started',other:f.basis});
+  assert.equal((await run('symbolic-ref',f.target.ref)).toString().trim(),'refs/heads/other');
+  await assert.rejects(f.client.observeLocalRef(f.target),/symbolic|literal/);
+  await assert.rejects(f.client.registerLocalTarget({targetId:'second',path:f.receiver,ref:f.target.ref}),/symbolic|literal/);
+  assert.equal((await f.client.reconcileForward(input)).kind,'unknown');
+  await run('update-ref','--no-deref',f.target.ref,f.basis);
+  await run('pack-refs','--all');
+  assert.equal((await f.client.observeLocalRef(f.target)).commit,f.basis);
+  const again=await f.client.prepareForwardSend(input,new AbortController().signal);
+  const late=await aliasAtHandoff(t,path.join(f.receiver,f.target.ref),()=>f.client.spawnPreparedForwardSend(again));
+  assert.equal(late.handoff,'started');
+  assert.equal(late.transport,'uncertain');
+  assert.equal((await run('rev-parse','refs/heads/other')).toString().trim(),f.basis);
+ }finally{await f.client.close();}
+});
 
 test('typed prepared forward send lands exactly one ref and reconciles containment without retry',async t=>{const f=await fixture();try{const p=await healthy(f),r=await f.client.buildIntegration({operationId:f.operationId,head:p.result.receipt.projectedCommit,expectedBase:f.basis});assert.equal(r.kind,'candidate');const input={operationId:f.operationId,target:f.target,expectedBase:f.basis,integrationCommit:r.commit},signal=new AbortController();const prepared=await f.client.prepareForwardSend(input,signal.signal);const sent=await f.client.spawnPreparedForwardSend(prepared);assert.equal(sent.handoff,'started');assert.equal(sent.transport,'native-success',JSON.stringify(sent));assert.equal(await head(f),r.commit);assert.equal((await f.client.spawnPreparedForwardSend(prepared)).handoff,'not-started');const observed=await f.client.reconcileForward(input);assert.equal(observed.kind,'contains-integration');assert.equal(observed.laterAdvancement,false);t.diagnostic(JSON.stringify({fixture:f.root,send:sent,observed}));}finally{await f.client.close();}});
 

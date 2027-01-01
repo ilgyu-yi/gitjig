@@ -28,6 +28,64 @@ test('legacy integration admission retains omitted local kind, lineage and hoste
  f.pass();
 });
 
+test('renewal proof counts the original UTF-8 bytes, including whitespace, and preserves prior use', async t => {
+    const f = await world(t);
+    const source = renewal(f);
+    const { raw } = f.c.store.one('SELECT raw FROM sources WHERE id=?', source);
+    const original = JSON.parse(raw);
+    const write = reason => f.c.store.run('UPDATE sources SET raw=? WHERE id=?', JSON.stringify({ ...original, reason }), source);
+    const exact = ' ' + '가'.repeat(1365);
+    assert.equal(Buffer.byteLength(exact), 4096);
+    write(exact);
+    const before = proof(f);
+    assert.equal(before.events, 1);
+    assert.equal(f.c.inspectIntegrationDelegation(f.op.workId, f.target).existing.used, 1);
+    for (const reason of [exact + ' ', ' ', '\t\n', '', null, 42]) {
+        write(reason);
+        const unchanged = snapshot(f.c);
+        assert.throws(() => proof(f), /integration grant renewal history/);
+        assert.equal(f.c.inspectIntegrationDelegation(f.op.workId, f.target).eligible, false);
+        assert.equal(snapshot(f.c), unchanged);
+    }
+    write(exact.trim());
+    assert.notEqual(proof(f).fingerprint, before.fingerprint);
+    write(exact);
+    assert.deepEqual(proof(f), before);
+    assert.equal(f.c.inspectIntegrationDelegation(f.op.workId, f.target).existing.used, 1);
+    f.pass();
+});
+
+test('an ambiguous initial branch grant source cannot pass owner preview or execution',async t=>{
+ const f = await world(t),g=row(f),s=f.c.store;
+ const {source}=JSON.parse(g.data);
+ const issuer=s.one('SELECT origin,raw FROM sources WHERE id=?',source);
+ const inspect=()=>f.c.inspectIntegrationDelegation(f.op.workId,f.target);
+ assert.equal(inspect().eligible,true,JSON.stringify(inspect().holds));
+ for(const [origin,raw] of [['{"kind":"owner-merge-grant",'+issuer.origin.slice(1),issuer.raw],[issuer.origin,'{"mode":"owner-override",'+issuer.raw.slice(1)]]){
+  s.run('UPDATE sources SET origin=?,raw=? WHERE id=?',origin,raw,source);
+  const before=snapshot(f.c);
+  assert.equal(inspect().eligible,false);
+  assert.throws(()=>f.c.effects.grant(f.op.workId,f.target,f.grantId));
+  assert.equal(snapshot(f.c),before);
+ }
+ s.run('UPDATE sources SET origin=?,raw=? WHERE id=?',issuer.origin,issuer.raw,source);
+ assert.equal(inspect().eligible,true);
+ assert.equal(f.c.effects.grant(f.op.workId,f.target,f.grantId).id,f.grantId);
+ f.pass();
+});
+
+test('an integration renewal cannot trace its initial permission to a merge grant', async t => {
+ const f = await world(t);
+ renewal(f);
+ const {source} = JSON.parse(row(f).data);
+ f.c.store.run("UPDATE sources SET origin=json_set(origin,'$.kind','owner-merge-grant') WHERE id=?", source);
+ const before = snapshot(f.c);
+ assert.throws(() => proof(f), /integration grant renewal history/);
+ assert.equal(f.c.inspectIntegrationDelegation(f.op.workId, f.target).eligible, false);
+ assert.equal(snapshot(f.c), before);
+ f.pass();
+});
+
 test('multi-event renewal proof admits only its exact original; later consumption and reordered JSON preserve history',async t=>{
  const f=await world(t);renewal(f);renewal(f);const before=snapshot(f.c),context=f.c.inspectIntegrationDelegation(f.op.workId,f.target),proofBefore=proof(f);assert.equal(proofBefore.events,2);assert.equal(context.eligible,true);assert.equal(context.existing.used,1);assert.equal(f.c.effects.grant(f.op.workId,f.target,f.grantId).id,f.grantId);assert.equal(snapshot(f.c),before);
  f.c.store.run('INSERT INTO effect_operations VALUES(?,?,?,?,?,?)','later-original-use',f.op.workId,f.target,f.grantId,'REFUSED','{}');assert.equal(proof(f).events,2);assert.equal(f.c.inspectIntegrationDelegation(f.op.workId,f.target).existing.used,2);
@@ -39,9 +97,16 @@ test('multi-event renewal proof admits only its exact original; later consumptio
 test('malformed renewal history refuses owner preview and shared execution admission without changing history',async t=>{
  const f=await world(t);renewal(f);const sid=renewal(f),original=row(f),source=f.c.store.one('SELECT * FROM sources WHERE id=?',sid),event=JSON.parse(source.raw),data=JSON.parse(original.data);
  const cases={
+  'duplicate current scope':()=>f.c.store.run('UPDATE effect_delegations SET data=? WHERE id=?','{"scope":"delegation-lineage",'+original.data.slice(1),f.grantId),
+  'duplicate renewal usage':()=>f.c.store.run('UPDATE sources SET raw=? WHERE id=?','{"used":0,'+source.raw.slice(1),sid),
+  'duplicate prior limit':()=>{
+   const previous={...event.previous,data:'{"operationLimit":999,'+event.previous.data.slice(1)};
+   f.c.store.run('UPDATE sources SET raw=? WHERE id=?',JSON.stringify({...event,previous}),sid);
+  },
   'missing pointer':()=>{const {renewal,...rest}=data;f.c.store.run('UPDATE effect_delegations SET data=? WHERE id=?',JSON.stringify(rest),f.grantId);},
   'null pointer':()=>f.c.store.run('UPDATE effect_delegations SET data=? WHERE id=?',JSON.stringify({...data,renewal:null}),f.grantId),
   'missing source':()=>f.c.store.run('UPDATE effect_delegations SET data=? WHERE id=?',JSON.stringify({...data,renewal:{version:1,sourceId:'missing'}}),f.grantId),
+  'merge renewal': () => f.c.store.run("UPDATE sources SET origin=json_set(origin,'$.kind','owner-merge-grant-renewal') WHERE id=?", sid),
   'foreign owner':()=>f.c.store.run("UPDATE sources SET origin=json_set(origin,'$.uid',-1) WHERE id=?",sid),
   'conversation provenance':()=>f.c.store.run('UPDATE sources SET conversation=? WHERE id=?',f.c.createConversation().conversationId,sid),
   'skipped epoch':()=>f.c.store.run('UPDATE effect_delegations SET epoch=epoch+1 WHERE id=?',f.grantId),

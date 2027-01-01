@@ -13,6 +13,26 @@ async function fixture(t, script) {
     return {file, options: {cwd: home, env: {PATH: '/usr/bin:/bin'}, signal: new AbortController().signal, kind: 'Claude setup'}};
 }
 
+for (const [kind, ms] of [['Git', 5000], ['Docker discovery', 120000], ['Claude setup', 120000]]) {
+    test(kind + ' uses its own command allowance and confirms closure', async t => {
+        const f = await fixture(t, 'printf ok');
+        const timer = t.mock.method(globalThis, 'setTimeout');
+        assert.equal((await readNativeObservation(f.file, [], {...f.options, kind})).toString(), 'ok');
+        assert.equal(timer.mock.calls[0].arguments[1], ms);
+    });
+}
+
+test('a selected diagnostic across writes can invalidate success without disclosing its contents', async t => {
+    const f = await fixture(t, 'printf PRIVATE_STDOUT\nprintf "PRIVATE_STDERR first" >&2\nsleep 0.05\nprintf " second" >&2\n');
+    const options = {...f.options, kind: 'Git'};
+    assert.equal((await readNativeObservation(f.file, [], {...options, rejectStderrContaining: 'another warning'})).toString(), 'PRIVATE_STDOUT');
+    await assert.rejects(readNativeObservation(f.file, [], {...options, rejectStderrContaining: 'first second'}), error => {
+        assert.equal(error.failure, 'diagnostic');
+        assert.doesNotMatch(String(error), /PRIVATE|first|second/);
+        return true;
+    });
+});
+
 test('explicit logged-out status preserves structured exit while legacy observation still rejects it', async t => {
     const f = await fixture(t, 'echo \'{"loggedIn":false}\'\nexit 1\n');
     const result = await readNativeObservationResult(f.file, [], {...f.options, allowedExitCodes: [0, 1]});

@@ -2,11 +2,12 @@ import { encodeSelectedReviewEvidence, decodeSelectedReviewEvidence, type Select
 import { sourceScopeVersion } from '../workflow/source-scope.js';
 import { historicalRoleInputBody } from '../workflow/role-input.js';
 import { readRolePromptAdmission } from '../workflow/role-prompt-admission.js';
+import { isNativeCheckpoint } from '../workflow/native-role-records.js';
 import { parseUniqueJson } from '../workflow/json.js';
 import { readSelectedRoleOutput } from './history.js';
 import { parseRoleOutput } from '../workflow/protocol.js';
 import { exposureIssues } from '../workflow/exposure.js';
-import type { InputBundle, SourceExposure } from '../workflow/types.js';
+import type { InputBundle, PlanProposal, SourceExposure } from '../workflow/types.js';
 import { hash } from './change-files.js';
 import { sha256 } from '../shared/digest.js';
 import { jsonByteLength } from '../shared/values.js';
@@ -18,6 +19,30 @@ const requireEvidence = (value: unknown, reason: string): void => {
     if (!value)
         reviewEvidenceHold(reason);
 };
+
+type ReviewPosition = Pick<PlanProposal['verification']['reviewRoles'][number], 'key' | 'purpose' | 'requiredPaths'>;
+
+/** Historical plans recorded only a reviewer key. Keep the original assignment defaults. */
+export function reviewPosition(position: ReviewPosition | string): ReviewPosition {
+    return typeof position === 'string' ? { key: position, purpose: 'general', requiredPaths: [] } : position;
+}
+
+/** These recorded facts alone cannot establish native correspondence or source coverage. */
+export function validReviewText(raw: unknown): raw is string {
+    return typeof raw === 'string' && Buffer.from(raw, 'utf8').toString('utf8') === raw &&
+        Buffer.byteLength(raw) <= REVIEW_EVIDENCE_LIMITS.rawBytes;
+}
+
+export function completeReviewFinal(metadata: Record<string, unknown>) {
+    return metadata.terminal === 'complete' && metadata.rawFinalTruncated === false && metadata.omittedFindingCount === 0 &&
+        Array.isArray(metadata.issues) && metadata.issues.length === 0;
+}
+
+export function recordedReviewProtocol(raw: string, expected: unknown) {
+    const parsed = parseRoleOutput(raw, 'reviewer');
+    return parsed.value && parsed.issues.length === 0 && hash(parsed.value) === hash(expected) ? parsed.value : null;
+}
+
 /** Pure projection of host-retained records. Only Changes supplies actual rows/native entries/bundle. */
 function projectSelectedReviewInner(input: {
     workId: string;
@@ -47,19 +72,13 @@ function projectSelectedReviewInner(input: {
     const selected = outputs.filter(o => o.launch === launch.id && o.status === 'usable');
     requireEvidence(selected.length === 1, 'selected usable final missing or ambiguous');
     const output = selected[0], metadata = JSON.parse(output.data), raw = output.raw;
-    requireEvidence(typeof raw === 'string' && Buffer.from(raw, 'utf8').toString('utf8') === raw &&
-        Buffer.byteLength(raw) <= REVIEW_EVIDENCE_LIMITS.rawBytes,
-        'raw unsupported or exceeds128KiB');
-    requireEvidence(metadata.terminal === 'complete' && metadata.rawFinalTruncated === false && metadata.omittedFindingCount === 0 &&
-        Array.isArray(metadata.issues) && metadata.issues.length === 0,
-        'selected final incomplete/known loss/validation issues');
+    requireEvidence(validReviewText(raw), 'raw unsupported or exceeds128KiB');
+    requireEvidence(completeReviewFinal(metadata), 'selected final incomplete/known loss/validation issues');
     requireEvidence(rd.historyRef && ld.historyRef === rd.historyRef && metadata.historyRef === rd.historyRef && rd.nativeSessionId &&
         ld.nativeSessionId === rd.nativeSessionId && rd.nativeCheckpoint?.sessionId === rd.nativeSessionId,
         'native history/session/checkpoint mismatch');
     const checkpoint = rd.nativeCheckpoint;
-    requireEvidence(typeof checkpoint.leafId === 'string' && checkpoint.leafId.length > 0 && Number.isSafeInteger(checkpoint.bytes) &&
-        checkpoint.bytes > 0 && checkpoint.bytes <= 32 * 1024 * 1024 && /^[a-f0-9]{64}$/.test(checkpoint.sha256),
-        'native checkpoint shape unavailable');
+    requireEvidence(isNativeCheckpoint(checkpoint), 'native checkpoint shape unavailable');
     requireEvidence(typeof metadata.nativeEntryId === 'string', 'selected native entry missing');
     requireEvidence(readSelectedRoleOutput(entries, {
         entryId: metadata.nativeEntryId, sessionId: rd.nativeSessionId, launchId: launch.id, role: 'reviewer',
@@ -81,9 +100,9 @@ function projectSelectedReviewInner(input: {
     requireEvidence(scopeVersion === sourceScopeVersion(bundle.context) && scopeVersion === sourceScopeVersion(originalContext) &&
         (scopeVersion !== 2 || body !== null),
         'original source scope declaration changed or unavailable');
-    const parsed = parseRoleOutput(raw, 'reviewer');
-    requireEvidence(parsed.value && parsed.issues.length === 0 && hash(parsed.value) === hash(metadata.protocol), 'raw/protocol validation mismatch');
-    const assessedScope = parsed.value!.assessedScope, exposures = metadata.exposures as SourceExposure[];
+    const protocol = recordedReviewProtocol(raw, metadata.protocol);
+    if (!protocol) reviewEvidenceHold('raw/protocol validation mismatch');
+    const assessedScope = protocol.assessedScope, exposures = metadata.exposures as SourceExposure[];
     requireEvidence(Array.isArray(exposures) && exposures.length <= REVIEW_EVIDENCE_LIMITS.scopeRanges &&
         assessedScope.length <= REVIEW_EVIDENCE_LIMITS.scopeRanges && bundle.requiredScope.length <= REVIEW_EVIDENCE_LIMITS.scopeRanges,
         'scope/exposure ranges exceed4096');

@@ -1,6 +1,7 @@
 import type { Context } from '@earendil-works/pi-ai';
 import { nativeRolePromptMaximum } from '../workflow/role-prompt-admission.js';
 import { sha256 } from '../shared/digest.js';
+import { freezeJson } from '../shared/values.js';
 
 /** Public maintained-bridge metadata contract; the binding is host-selected. */
 export const roleSubmissionToolName = 'gitjig_submit_role_result';
@@ -56,10 +57,5 @@ export function assertNativeResponseInput(context: { messages: readonly { role: 
         throw Error('NATIVE_ROLE_INPUT_MISMATCH: original text differs from frozen request');
 }
 export function freezeStructuredOutput(intent: StructuredOutputIntent): StructuredOutputIntent {
-    const captured = structuredClone(intent);
-    const freeze = (value: unknown): void => {
-        if (value && typeof value === 'object') { Object.values(value).forEach(freeze); Object.freeze(value); }
-    };
-    freeze(captured);
-    return captured;
+    return freezeJson(structuredClone(intent));
 }

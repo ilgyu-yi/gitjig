@@ -29,6 +29,19 @@ export function finiteRuntimeNumber(value: number, min: number, max: number, lab
     return value;
 }
 
+/** The Bash tool declares seconds. Retained checks use the same whole
+ * milliseconds as the actual Node timer, including fractional seconds. */
+export function explicitBashTimeoutMs(seconds: unknown): number {
+    if (typeof seconds !== 'number')
+        throw new Error('invalid bash timeout (seconds)');
+    return Math.trunc(finiteRuntimeNumber(seconds * 1000, 1, maximumTimerMs, 'bash timeout (seconds)'));
+}
+
+export function bashCommandTimeoutMs(seconds: unknown, fallbackMs: number): number {
+    const selected = finiteRuntimeNumber(fallbackMs, 1, maximumTimerMs, 'timeout (milliseconds)');
+    return seconds === undefined ? Math.trunc(selected) : explicitBashTimeoutMs(seconds);
+}
+
 export async function trustedDockerBinary(binary: string): Promise<string> {
     if (!binary || !path.isAbsolute(binary))
         throw new Error('absolute trusted Docker client required');
@@ -47,10 +60,8 @@ export async function trustedDockerConfiguration(directory: string): Promise<str
     return directory;
 }
 
-/** Validate saved options without inserting runtime defaults into the saved profile. */
-export async function resolveRuntimeProfile<T extends RuntimeProfile>(value: T) {
-    const captured = { ...value };
-    const dockerBinary = await trustedDockerBinary(captured.dockerBinary);
+/** Validate the execution settings independently of the availability of the local client. */
+export function runtimeLimits(captured: RuntimeProfile) {
     if (typeof captured.dockerContext !== 'string' || !/^[a-zA-Z0-9_.-]{1,100}$/.test(captured.dockerContext))
         throw Error('explicit Docker context required');
     if (typeof captured.image !== 'string' || !/^(?:[^\s]+@)?sha256:[a-f0-9]{64}$/.test(captured.image))
@@ -65,7 +76,7 @@ export async function resolveRuntimeProfile<T extends RuntimeProfile>(value: T) 
     const gid = finiteRuntimeNumber(captured.gid ?? (hostGid || 1000), 1, 2 ** 31 - 1, 'gid');
     if (!Number.isInteger(gid))
         throw Error('uid/gid must be integers');
-    const limits = {
+    return {
         uid, gid,
         memoryMiB: finiteRuntimeNumber(captured.memoryMiB ?? runtimeDefaults.memoryMiB, 32, Number.MAX_SAFE_INTEGER, 'memory'),
         cpus: finiteRuntimeNumber(captured.cpus ?? runtimeDefaults.cpus, 0.1, Number.MAX_SAFE_INTEGER, 'cpu'),
@@ -74,6 +85,13 @@ export async function resolveRuntimeProfile<T extends RuntimeProfile>(value: T) 
         maxOutputBytes: finiteRuntimeNumber(captured.maxOutputBytes ?? runtimeDefaults.maxOutputBytes, 1024, maximumRuntimeOutputBytes, 'output'),
         defaultTimeoutMs: finiteRuntimeNumber(captured.defaultTimeoutMs ?? runtimeDefaults.defaultTimeoutMs, 1, maximumTimerMs, 'timeout'),
     };
+}
+
+/** Validate saved options without inserting runtime defaults into the saved profile. */
+export async function resolveRuntimeProfile<T extends RuntimeProfile>(value: T) {
+    const captured = { ...value };
+    const dockerBinary = await trustedDockerBinary(captured.dockerBinary);
+    const limits = runtimeLimits(captured);
     const dockerConfigDirectory = captured.dockerConfigDirectory === undefined ? undefined : await trustedDockerConfiguration(captured.dockerConfigDirectory);
     const profile = Object.freeze({ ...captured, dockerBinary, ...(dockerConfigDirectory ? { dockerConfigDirectory } : {}) });
     return { profile, limits };

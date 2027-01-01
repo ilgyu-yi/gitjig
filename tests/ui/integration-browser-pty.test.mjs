@@ -42,7 +42,7 @@ for(const locale of ['en','ko'])test(locale+' actual no-execution terminal shows
  const narrowList={wait:tr('integration.list'),...preserved,resize:{columns:160,rows:44},send:''};
  const steps=[
   {wait:locale==='ko'?'모델: 선택되지 않음':'Model: not selected',send:draft+'\x07t'},
-  {wait:locale==='ko'?'설정과 다음 동작':'Setup and next actions',send:locale==='ko'?'추가 설정\r':'More settings\r'},
+  {wait:tr('ready.title'),send:tr('ready.more')+'\r'},
   {wait:tr('ready.detailsTitle'),send:locale==='ko'?'저장소 관리\r':'Repository management\r'},
   {wait:tr('repository.menu.title'),send:tr('repository.menu.integrations')+'\r'},
   narrowList,

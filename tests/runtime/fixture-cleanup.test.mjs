@@ -10,7 +10,7 @@ test('owned runtime journal cleanup retains pre-return uncertainty and incomplet
     t.after(() => fs.rm(root, { recursive: true, force: true }));
     await fs.writeFile(path.join(root, 'authority'), 'controller-only'); assert.equal(await scopeJournalsRemoved(root), true);
     const nonce = 'c4e0bf28-51b6-492b-a9a9-31f46107ea0e', file = path.join(root, nonce + '.json');
-    const record = { version: 1, context: 'colima-gitjig-dev', nonce, workId: 'runtime-acceptance', runId: 'retention-control', id: 'a'.repeat(64), state: 'removed' };
+    const record = { version: 1, context: 'fixture', nonce, workId: 'runtime-acceptance', runId: 'retention-control', id: 'a'.repeat(64), state: 'removed' };
     await fs.writeFile(file, JSON.stringify(record)); assert.equal(await scopeJournalsRemoved(root), true);
     for (const state of ['creating', 'created', 'quarantined']) {
         await fs.writeFile(file, JSON.stringify({ ...record, state })); assert.equal(await scopeJournalsRemoved(root), false); assert.equal((await fs.lstat(file)).isFile(), true);

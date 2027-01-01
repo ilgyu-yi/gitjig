@@ -1,9 +1,61 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { setImmediate as nextTurn } from 'node:timers/promises';
+import { commandTasks } from '../../dist/ui/command-tasks.js';
 import { commandInputNotice, HostCommandInputError, HostCommands } from '../../dist/ui/host-commands.js';
 import { initTheme } from '@earendil-works/pi-coding-agent';
 import { TuiAltScreen } from '@earendil-works/pi-tui';
 import { createNativeEditorFactory, handleHostEditorConfirmation } from '../../dist/ui/native-editor.js';
+import { projectAutocomplete } from '../../dist/ui/project-autocomplete.js';
+
+test('closing a command host waits for work added by a settling command', async () => {
+    const tasks = commandTasks();
+    const start = Promise.withResolvers(), child = Promise.withResolvers();
+    const [command] = tasks.trackCommands([{
+        name: 'inspect',
+        async run(argument, target) {
+            assert.deepEqual([argument, target], ['original', 'owner']);
+            await start.promise;
+            assert.equal(tasks.track(child.promise), child.promise);
+            return 'completed';
+        },
+    }]);
+
+    const result = command.run('original', 'owner');
+    let closed = false;
+    const closing = tasks.drain().then(() => { closed = true; });
+    start.resolve();
+    assert.equal(await result, 'completed');
+    await nextTurn();
+    assert.equal(closed, false);
+    child.resolve();
+    await closing;
+    assert.equal(closed, true);
+});
+
+test('a host retains distinct cleanup failures across close and keeps ordinary errors local to their commands', async () => {
+    const tasks = commandTasks({ codes: ['CLEANUP_UNKNOWN'], message: 'Inspect ' });
+    const other = commandTasks();
+    const first = Object.assign(new Error('a'), { code: 'CLEANUP_UNKNOWN', recovery: 'first' });
+    const second = Object.assign(new Error('b'), { code: 'CLEANUP_UNKNOWN', recovery: 'second' });
+    const ordinary = Object.assign(new Error('no'), { code: 'REFUSED' });
+    const reject = (host, error) => assert.rejects(host.track(Promise.reject(error)), actual => actual === error);
+
+    await reject(tasks, ordinary);
+    await tasks.drain();
+    await reject(other, first);
+    await other.drain();
+    await reject(tasks, first);
+    await reject(tasks, first);
+    await assert.rejects(tasks.drain(), error => error === first);
+    await reject(tasks, second);
+    await assert.rejects(tasks.drain(), error => {
+        assert.ok(error instanceof AggregateError);
+        assert.deepEqual(error.errors, [first, second]);
+        assert.equal(error.message, 'Inspect first | second');
+        return true;
+    });
+});
 
 function hostEditor(commands, locale = 'en', bindings = {}) {
     initTheme('dark', false);
@@ -20,6 +72,39 @@ async function completionReady(editor) {
     while (!editor.isShowingAutocomplete() && Date.now() < deadline) await new Promise(resolve=>setImmediate(resolve));
     assert.equal(editor.isShowingAutocomplete(),true);
 }
+
+test('a collapsed paste keeps its expanded command or request mode for file completion', async () => {
+    for (const start of [' !notes', '/help', 'read']) {
+        const editor = hostEditor([]);
+        const pasted = start + '\nline'.repeat(12);
+        editor.handleInput('\x1b[200~' + pasted + '\x1b[201~');
+        editor.handleInput(' @ag');
+        assert.equal(editor.getExpandedText(), pasted + ' @ag');
+        const lines = editor.getLines(), { line, col } = editor.getCursor();
+        assert.equal(lines.length, 1);
+        const reads = [];
+        const controller = {
+            inspectConversation: () => ({ projectId: 'P', generation: 0, draft: { revision: 0 } }),
+            async completeConversationFiles({ prefix }) {
+                reads.push(prefix);
+                return { paths: [{ path: 'agenda.txt', directory: false }], bounded: false };
+            },
+        };
+        const provider = projectAutocomplete({ controller, conversationId: 'C', slash: new HostCommands([]).autocomplete,
+            getExpandedText: () => editor.getExpandedText(), locale: () => 'en', isCurrent: () => true,
+            revision: () => 0, captureNotice: () => assert.fail });
+        const result = await provider.getSuggestions(lines, line, col, { signal: new AbortController().signal, force: true });
+        if (start === 'read') {
+            const applied = provider.applyCompletion(lines, line, col, result.items[0], result.prefix);
+            assert.deepEqual(applied.lines, [lines[0].slice(0, -3) + '@agenda.txt ']);
+            assert.deepEqual(reads, ['ag']);
+        } else {
+            assert.equal(result, null);
+            assert.deepEqual(reads, []);
+        }
+        assert.equal(provider.shouldTriggerFileCompletion(lines, line, col), start === 'read');
+    }
+});
 
 test('original public slash completion and host dispatch share explicit commands without file discovery', async () => {
     const calls = [], registry = new HostCommands([

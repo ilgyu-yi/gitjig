@@ -1,10 +1,10 @@
 import { translator, uiText, type MessageId, type UiLocale } from './i18n.js';
 import { isAbsolute } from 'node:path';
 import { chooseUiItem, type UiChoice } from './choices.js';
-import { escapeDisplayControls, quoteIdentity } from './inspection-text.js';
+import { escapeDisplayControls, historyTag, quoteIdentity, quoteText } from './inspection-text.js';
 import { browseIntegrationDelegation } from './integration-delegation-browser.js';
 import { captureDeliveryWork, captureResultDelivery } from './result-delivery.js';
-import { showReviewAction, showReviewText, type ReviewPrimaryAction } from './exact-review.js';
+import { showInspectionText, showReviewAction, showReviewText, type ReviewPrimaryAction } from './exact-review.js';
 import { browseIntegrationTargets } from './integration-target-browser.js';
 import { browseMergeTargets } from './merge-target-browser.js';
 import { browseMerges } from './merge-browser.js';
@@ -16,22 +16,25 @@ import { browseContributions } from './contribution-browser.js';
 import { browsePublications } from './publication-browser.js';
 import type { Controller } from '../controller/controller.js';
 import type { HostCommand, HostCommandExecutor, HostCommandOutcome } from './host-commands.js';
-import { readOwnerJson } from '../app/owner-json.js';
+import { commandTasks } from './command-tasks.js';
 import { readRepositoryCredential } from '../app/repository-credential.js';
-import { observeNativeConfigurationTarget, observeGitHubConfigurationTarget, validateGitHubConfigurationPath, validateRepositoryIdentityPath } from '../platform/repository-identity.js';
-import { repositoryApiBase } from '../platform/repository-inspect-transport.js';
+import { assertGitHubCredential } from '../platform/github-transport.js';
+import { isRepositoryGuidanceBranch, observeNativeConfigurationTarget, observeGitHubConfigurationTarget } from '../platform/repository-identity.js';
 import { openGitHubReadClient } from '../platform/github.js';
-import { parseRepositoryConfigurationProfile, type RepositoryProfile, type RepositoryTarget } from '../platform/configuration-session.js';
-import { editRepositoryProfile } from './repository-profile.js';
+import { inspectRepository } from '../platform/repository-observation.js';
+import type { RepositoryProfile, RepositoryTarget } from '../platform/configuration-session.js';
+import { editRepositoryProfile, importRepositoryProfile, readInspectionTarget, readRecommendationBranch, readRepositoryAddress } from './repository-profile.js';
 import { readSingleLineInput } from './product-input.js';
 import {
-    repositoryApplicationReviewAvailable, repositoryAuditText, repositoryGuidanceText, repositoryPhaseText, repositoryPlanNextAction,
-    repositoryPlanReadAction, repositoryPlanText, repositoryProfileText, repositoryTargetText
+    contributionDestination, repositoryApplicationReviewAvailable, repositoryAuditText, repositoryDestination, repositoryGuidanceText, repositoryPhaseText, repositoryPlanNextAction,
+    repositoryAddressPrompt, repositoryInspectionText, repositoryPlanReadAction, repositoryPlanText, repositoryPreviewOnly, repositoryProfileText, repositoryTargetText
 } from './repository-presentation.js';
-import { isRepositoryGuidanceBranch, type RepositoryConfigurationAudit, type RepositoryConfigurationView } from '../controller/configuration-types.js';
+import type { RepositoryConfigurationAudit, RepositoryConfigurationView } from '../controller/configuration-types.js';
 import { sameJson } from '../shared/values.js';
 export type RepositoryInterruptHint = 'interaction.interruptibleObservation';
+type TargetInput = (title: string, issue?: string) => string;
 interface Host {
+    inputSize?(): { columns: number; rows: number };
     uiLocale?(target: string): UiLocale;
     chooseItems?(title: string, items: readonly UiChoice[], initialValue?: string): Promise<string | undefined>;
     execute?: HostCommandExecutor;
@@ -47,16 +50,20 @@ interface Host {
 class RepositoryCredentialFileError extends Error {}
 const credentialLeases = new WeakSet<Controller>();
 type RepositoryActivity = Extract<MessageId, `repository.activity.${string}`>;
-const identity = (target: RepositoryTarget) => ('provider' in target
-    ? target.provider + ' · ' + target.apiBase
-    : 'github · https://api.github.com') + ' · ' + target.owner + '/' + target.repository + ' · actor ' + target.actorUserId;
 const display = (value: unknown, recovery = 'repo plan') => {
     const text = JSON.stringify(value, null, 2);
     return text.length > 32768 ? text.slice(0, 32768) + '\n[Shortened; use ' + recovery + ' for full detail]' : text;
 };
 const retainedOperationArgument = /^operation\s+([A-Za-z0-9-]{1,128})\s+([A-Za-z0-9-]{1,128})$/u;
-const repositoryActions = ['targets', 'plans', 'contributions', 'publications', 'merges', 'mergeTargets', 'integrations', 'integrationTargets',
-    'register', 'close'] as const;
+const repositoryActions = ['targets', 'inspect', 'plans', 'contributions', 'publications', 'merges', 'mergeTargets', 'integrations',
+    'integrationTargets', 'register', 'close'] as const;
+function historyChoice(kind: 'plan' | 'target', ids: string[], index: number, label: string, ...details: string[]): UiChoice {
+    const id = ids[index]!;
+    return {
+        value: kind + ':' + id, label: ids.length > 1 ? historyTag(ids, index) + ' · ' + label : label,
+        selectedContext: ['#' + escapeDisplayControls(id), ...details].join('\n')
+    };
+}
 const integrationGitInputs = {
     read: 'integration.git.read',
     preparation: 'integration.git.preparation',
@@ -65,7 +72,7 @@ const integrationGitInputs = {
 } as const;
 type RepositoryAction = typeof repositoryActions[number];
 const commandEntries: Partial<Record<string, RepositoryAction>> = {
-    register: 'register', targets: 'targets', 'integration-targets': 'integrationTargets', 'merge-targets': 'mergeTargets',
+    register: 'register', inspect: 'inspect', targets: 'targets', 'integration-targets': 'integrationTargets', 'merge-targets': 'mergeTargets',
 };
 function retainedOperationEntry(c: Controller, operationId: string, workId: string, targetId?: string) {
     const readers = [
@@ -98,21 +105,16 @@ export function retainedOperationCommand(c: Controller, operationId: string, wor
 }
 /** Owner UI only. No conversation/model authority, credential store or second journal. */
 export function repositoryCommands(host: Host) {
-    const c = host.controller, abort = new AbortController(), owned = new Set<Promise<unknown>>();
+    const c = host.controller, abort = new AbortController();
     let closing = false;
-    const cleanupFailures = new Set<unknown>();
-    const track = <T>(task: Promise<T>) => {
-        owned.add(task);
-        void task.then(() => owned.delete(task), error => {
-            owned.delete(task);
-            if (error?.code === 'INTEGRATION_REGISTRATION_CLEANUP_UNKNOWN')
-                cleanupFailures.add(error);
-        });
-        return task;
-    };
+    const { track, trackCommands, drain } = commandTasks({
+        codes: ['INTEGRATION_REGISTRATION_CLEANUP_UNKNOWN'],
+        message: 'Integration registration cleanup UNKNOWN: ',
+    });
     const commands: HostCommand[] = [{
         name: 'repo', descriptionId: 'command.description.repo',
-        argumentHint: '[register|targets|integration-targets|deliver WORK_ID [history]|merge-targets|merge OPERATION_ID|merge WORK_ID history|operation OPERATION_ID WORK_ID]',
+        argumentHint: '[inspect|register|targets|integration-targets|deliver WORK_ID [history]|merge-targets|merge OPERATION_ID|merge WORK_ID history|operation OPERATION_ID WORK_ID]',
+        discoveryActions: [{ argument: 'inspect', descriptionId: 'command.description.repoInspect' }],
         run: async (argument, source, context) => {
             const mergeArgument = /^merge\s+(\S+)(?:\s+(history))?$/u.exec(argument);
             const mergeHistory = mergeArgument?.[2] ? mergeArgument[1] : undefined;
@@ -121,10 +123,20 @@ export function repositoryCommands(host: Host) {
             const resultWork = deliveryArgument?.[1], directHistory = deliveryArgument?.[2] === 'history';
             const operation = retainedOperationArgument.exec(argument);
             const operationId = operation?.[1];
-            if (argument && !originalMerge && !mergeHistory && !resultWork && !operation && !Object.hasOwn(commandEntries, argument))
-                throw Error('Unknown repository command. See /help repo.');
             const locale = host.uiLocale?.(source) ?? 'en';
             const t = translator(locale);
+            const destinationFor = (target: RepositoryTarget) => repositoryDestination(target, locale);
+            const contributionInput = (request: ContributionResource): TargetInput => {
+                const destination = contributionDestination(request, locale);
+                return (title, issue) => destination.field(title, issue, host.inputSize?.());
+            };
+            const targetInput = (id: string, target: RepositoryTarget): TargetInput => {
+                const destination = destinationFor(target);
+                return (title, issue) => destination.field(id, title, issue, host.inputSize?.());
+            };
+
+            if (argument && !originalMerge && !mergeHistory && !resultWork && !operation && !Object.hasOwn(commandEntries, argument))
+                throw Error(t('repository.unknownCommand'));
             const originalEntry = operation ? retainedOperationEntry(c, operation[1]!, operation[2]!) : undefined;
             if (operation && !originalEntry) {
                 host.notice(uiText(locale, 'notice.operationUnavailable'));
@@ -177,12 +189,18 @@ export function repositoryCommands(host: Host) {
                 const now = c.inspectConversation(source);
                 if (closing || !host.isCurrent(source) || now.generation !== before.generation || now.projectId !== before.projectId ||
                     now.deleted || now.archived || c.getConversationModelChoice(source).revision !== choice.revision ||
-                    c.getConversationLanguage(source).revision !== language.revision)
-                    throw Error('Repository form source changed; reopen /repo. Existing target and plan identities remain retained.' + (retained
-                        ? ' Original plan ' + retained.planId + ' · work ' + retained.workId
-                        : '') + (retainedResource ? ' Original tracked resource ' + retainedResource : '') + (retainedPublication ? ' Original publication ' + retainedPublication : '') + (retainedIntegration ? ' Original integration ' + retainedIntegration : '') + (retainedIntegrationTarget
-                            ? ' Original integration target ' + retainedIntegrationTarget
-                            : '') + (retainedMerge ? ' Original PR merge ' + retainedMerge : '') + (retainedMergeTarget ? ' Original PR merge target ' + retainedMergeTarget : ''));
+                    c.getConversationLanguage(source).revision !== language.revision) {
+                    const originals = [
+                        retained && ' Original plan ' + retained.planId + ' · work ' + retained.workId,
+                        retainedResource && ' Original tracked resource ' + retainedResource,
+                        retainedPublication && ' Original publication ' + retainedPublication,
+                        retainedIntegration && ' Original integration ' + retainedIntegration,
+                        retainedIntegrationTarget && ' Original integration target ' + retainedIntegrationTarget,
+                        retainedMerge && ' Original PR merge ' + retainedMerge,
+                        retainedMergeTarget && ' Original PR merge target ' + retainedMergeTarget
+                    ];
+                    throw Error('Repository form source changed; reopen /repo. Existing target and plan identities remain retained.' + originals.join(''));
+                }
                 resultCurrent();
             };
             const choose = async (title: string, labels: string[]) => { guard(); const result = await host.choose(title, labels); guard(); return result; };
@@ -234,13 +252,15 @@ export function repositoryCommands(host: Host) {
                     throw new RepositoryCredentialFileError('Cannot read repository credential profile. Use a canonical private owner-only JSON file outside registered projects with only a token field. No credential was configured.');
                 }
             };
-            const chooseCredentialFile = async <T>(use: (file: string) => Promise<T>, fresh: () => void, retryFileRead?: () => Promise<boolean>) => {
+            const chooseCredentialFile = async <T>(use: (file: string) => Promise<T>, fresh: () => void, retryFileRead?: () => Promise<boolean>,
+                destination?: TargetInput) => {
                 let previousPath = '';
                 while (true) {
                     const file = await readSingleLineInput(async (value, description) => {
                         fresh();
-                        return input(t('repository.credentialFilePrompt'), value, description);
-                    }, previousPath, t('repository.fieldSingleLine'));
+                        const title = t('repository.credentialFilePrompt');
+                        return input(title, value, destination ? destination(title, description) : description);
+                    }, previousPath, t('common.singleLine'));
                     if (file === undefined)
                         return;
                     guard();
@@ -260,9 +280,9 @@ export function repositoryCommands(host: Host) {
                     }
                 }
             };
-            const withCredential = <T>(activity: RepositoryActivity, task: (signal: AbortSignal) => Promise<T>, fresh: () => void,
+            const withCredential = <T>(activity: RepositoryActivity, task: (signal: AbortSignal, credential: { token: string }) => Promise<T>, fresh: () => void,
                 route: 'configuration' | 'contribution' | 'publication' | 'merge' = 'configuration',
-                options: { retryFileRead?: () => Promise<boolean>; interrupt?: AbortController; interruptHint?: RepositoryInterruptHint } = {}) =>
+                options: { destination?: TargetInput; retryFileRead?: () => Promise<boolean>; interrupt?: AbortController; interruptHint?: RepositoryInterruptHint } = {}) =>
                 chooseCredentialFile(file => {
                     const { interrupt } = options;
                     const signal = interrupt ? AbortSignal.any([abort.signal, interrupt.signal]) : abort.signal;
@@ -275,37 +295,36 @@ export function repositoryCommands(host: Host) {
                         fresh();
                         if (token === undefined || interrupt?.signal.aborted)
                             return;
-                        if (route === 'merge')
-                            c.configureMergeCredential(token);
-                        else if (route === 'contribution')
+                        if (route === 'contribution')
                             c.configureContributionReader(token);
-                        else if (route === 'publication')
-                            c.configurePublicationCredential(token);
+                        else if (route === 'publication' || route === 'merge')
+                            // The reviewed action owns this credential.
+                            assertGitHubCredential(token.token);
                         else
                             c.configureRepositoryConfigurationCredential(token);
                         guard();
                         fresh();
-                        return task(signal);
+                        return task(signal, token);
                     }, interrupt, options.interruptHint);
-                }, fresh, options.retryFileRead);
-            const correctConfigurationCredentialFile = () => showReviewAction({ show },
+                }, fresh, options.retryFileRead, options.destination);
+            const correctCredentialFile = () => showReviewAction({ show },
                 uiText(locale, 'repository.credentialFileUnavailable'),
                 uiText(locale, 'repository.credentialFileRequirements'), uiText(locale, 'repository.correctCredentialFile'));
             const prepareFirstMerge = (context: ReturnType<Controller['inspectOwnerMergePreparation']>, fresh: () => void) => withCredential('repository.activity.prepareMerge',
-                async (signal) => {
+                async (signal, credential) => {
                     fresh();
-                    const result = await c.prepareOwnerMerge(context.workId, context.targetId, context.branchOperationId, signal, guard);
+                    const result = await c.prepareOwnerMerge(context.workId, context.targetId, context.branchOperationId, signal, guard, credential);
                     retainedMerge = result.operationId;
                     guard();
                     return result;
                 }, fresh, 'merge');
             const reconcileMerge = (context: ReturnType<Controller['inspectMergeReconciliation']>, fresh: () => void) => {
                 const interrupt = new AbortController();
-                return withCredential('repository.activity.readMergeResult', async (signal) => {
+                return withCredential('repository.activity.readMergeResult', async (signal, credential) => {
                     fresh();
                     retainedMerge = context.operationId;
                     try {
-                        return await c.reconcileOwnerMerge({ operationId: context.operationId, expectedContext: context.fingerprint, signal }, guard);
+                        return await c.reconcileOwnerMerge({ operationId: context.operationId, expectedContext: context.fingerprint, signal }, guard, credential);
                     }
                     catch (error) {
                         if (interrupt.signal.aborted && signal.reason === interrupt.signal.reason && error === interrupt.signal.reason) {
@@ -318,11 +337,11 @@ export function repositoryCommands(host: Host) {
                 }, fresh, 'merge', { interrupt });
             };
             const prepareRetainedMerge = (context: ReturnType<Controller['inspectRetainedMergePreparation']>, fresh: () => void) => withCredential('repository.activity.prepareMerge',
-                async (signal) => {
+                async (signal, credential) => {
                     fresh();
                     retainedMerge = context.operationId;
                     try {
-                        return await c.prepareRetainedOwnerMerge({ operationId: context.operationId, expectedContext: context.fingerprint, signal }, guard);
+                        return await c.prepareRetainedOwnerMerge({ operationId: context.operationId, expectedContext: context.fingerprint, signal }, guard, credential);
                     }
                     catch (error) {
                         throw Error('Original PR merge ' + context.operationId + ' · work ' + context.workId + ' · target ' + context.targetId + ' preparation unavailable: ' + (error instanceof Error ? error.message : 'Native preparation unavailable'),
@@ -330,9 +349,9 @@ export function repositoryCommands(host: Host) {
                     }
                 }, fresh, 'merge');
             const registerMergeTarget = (request: import('../controller/merge-types.js').RegisterMergeTarget, fresh: () => void) => withCredential('repository.activity.verifyPullRequest',
-                async (signal) => {
+                async (signal, credential) => {
                     fresh();
-                    const result = await c.registerMergeTarget(request, signal, fresh);
+                    const result = await c.registerMergeTarget(request, signal, fresh, credential);
                     retainedMergeTarget = result.targetId;
                     guard();
                     return result;
@@ -370,9 +389,7 @@ export function repositoryCommands(host: Host) {
                     async () => {
                         const token = await credential(file);
                         fresh();
-                        c.configureHostedIntegrationCredential(token);
-                        fresh();
-                        const result = await c.registerHostedIntegrationTarget(request, { gitProfile, signal: abort.signal, validate: fresh });
+                        const result = await c.registerHostedIntegrationTarget(request, { gitProfile, signal: abort.signal, validate: fresh }, token);
                         retainedIntegrationTarget = result.targetId;
                         guard();
                         return result;
@@ -381,7 +398,7 @@ export function repositoryCommands(host: Host) {
             const integrationAction = async <T>(operationId: string, context: {
                 gitProfile: import('../controller/effect-types.js').EffectsProfile | null;
                 family: string;
-            }, fresh: () => void, perform: (gitProfile: import('../controller/effect-types.js').EffectsProfile, signal: AbortSignal) => Promise<T>,
+            }, fresh: () => void, perform: (gitProfile: import('../controller/effect-types.js').EffectsProfile, signal: AbortSignal, token?: { token: string }) => Promise<T>,
                 label: 'read' | 'preparation' | 'first preparation' | 'send', options: { firstWorkId?: string; interrupt?: AbortController } = {}) => {
                 const { firstWorkId, interrupt } = options;
                 let gitProfile = context.gitProfile ?? undefined;
@@ -401,18 +418,14 @@ export function repositoryCommands(host: Host) {
                 const activity = label === 'first preparation' ? 'preparation' : label;
                 const signal = interrupt ? AbortSignal.any([abort.signal, interrupt.signal]) : abort.signal;
                 return withLeasedActivity(locale => uiText(locale, `integration.activity.${activity}`), async () => {
-                    if (file !== undefined) {
-                        const token = await credential(file);
-                        fresh();
-                        if (interrupt?.signal.aborted)
-                            return;
-                        c.configureHostedIntegrationCredential(token);
-                    }
+                    const token = file === undefined ? undefined : await credential(file);
                     fresh();
+                    if (interrupt?.signal.aborted)
+                        return;
                     if (!firstWorkId)
                         retainedIntegration = operationId;
                     try {
-                        const result = await perform(gitProfile!, signal);
+                        const result = await perform(gitProfile!, signal, token);
                         if (firstWorkId && result && typeof result === 'object' && 'operationId' in result && typeof result.operationId === 'string')
                             retainedIntegration = result.operationId;
                         return result;
@@ -427,9 +440,9 @@ export function repositoryCommands(host: Host) {
             };
             const reconcileIntegration = (operationId: string, context: ReturnType<Controller['inspectIntegrationReconciliation']>, fresh: () => void) => {
                 const interrupt = new AbortController();
-                return integrationAction(operationId, context, fresh, async (gitProfile, signal) => {
+                return integrationAction(operationId, context, fresh, async (gitProfile, signal, token) => {
                     try {
-                        return await c.reconcileRetainedIntegration({ operationId, expectedContext: context.fingerprint, gitProfile, signal }, fresh);
+                        return await c.reconcileRetainedIntegration({ operationId, expectedContext: context.fingerprint, gitProfile, signal }, fresh, token);
                     } catch (error) {
                         if (interrupt.signal.aborted && signal.reason === interrupt.signal.reason && error === interrupt.signal.reason) {
                             guard();
@@ -440,13 +453,13 @@ export function repositoryCommands(host: Host) {
                 }, 'read', { interrupt });
             };
             const prepareIntegration = (operationId: string, context: ReturnType<Controller['inspectIntegrationPreparation']>, fresh: () => void) => integrationAction(operationId,
-                context.context, fresh, gitProfile => {
+                context.context, fresh, (gitProfile, signal, token) => {
                     const operation = c.retainedWorkModelOperation(context.reviewed.work.id, host.model);
                     return c.prepareRetainedIntegration({
                         ...operation, operationId, targetId: context.reviewed.targetId,
-                        expectedContext: context.contextFingerprint, gitProfile, signal: abort.signal
+                        expectedContext: context.contextFingerprint, gitProfile, signal
                     },
-                        guard);
+                        guard, token);
                 }, 'preparation');
             const firstIntegration = (workId: string, targetId: string, context: ReturnType<Controller['inspectFirstIntegrationPreparation']>,
                 fresh: () => void) => integrationAction(workId, {
@@ -454,13 +467,13 @@ export function repositoryCommands(host: Host) {
                         ? context.delegation.target.family
                         : 'unavailable'
                 },
-                    fresh, gitProfile => {
+                    fresh, (gitProfile, signal, token) => {
                         const operation = c.retainedWorkModelOperation(workId, host.model);
                         return c.prepareFirstIntegration({
                             ...operation, targetId, ...context.previousOperationId
                                 ? { previousOperationId: context.previousOperationId }
                                 : {},
-                            expectedContext: context.contextFingerprint, gitProfile, signal: abort.signal
+                            expectedContext: context.contextFingerprint, gitProfile, signal
                         },
                             guard, id => {
                                 // The original allocation has rechecked the exact result and current evidence.
@@ -470,7 +483,7 @@ export function repositoryCommands(host: Host) {
                                     delivery.assertWorkCurrent();
                                     followingDeliveryRecord = true;
                                 }
-                            });
+                            }, token);
                     }, 'first preparation', { firstWorkId: workId });
             const reauthorizeMerge = (context: ReturnType<Controller['inspectMergeReauthorization']>, reason: string, fresh: () => void) => {
                 retainedMerge = context.operationId;
@@ -518,17 +531,18 @@ export function repositoryCommands(host: Host) {
             const dispatchIntegration = (operationId: string, context: ReturnType<Controller['inspectIntegrationDispatch']>, fresh: () => void,
                 suggested?: Awaited<ReturnType<Controller['suggestIntegrationGitProfile']>>) => integrationAction(operationId,
                     { ...context.context, gitProfile: suggested?.profile ?? context.context.gitProfile }, fresh,
-                    gitProfile => c.dispatchRetainedIntegration({
+                    (gitProfile, signal, token) => c.dispatchRetainedIntegration({
                         operationId, expectedContext: context.contextFingerprint, gitProfile,
-                        ...suggested ? { gitBinaryIdentity: suggested.binaryIdentity } : {}, signal: abort.signal
+                        ...suggested ? { gitBinaryIdentity: suggested.binaryIdentity } : {}, signal
                     }, () => {
                         guard();
                         if (suggested && !suggested.isCurrent()) throw Error(t('integration.git.changed'));
-                    }), 'send');
+                    }, token), 'send');
             const planChanged = (id: string) => Error(t('repository.plan.changed', { id: escapeDisplayControls(id) }));
             const configurationPlanGuard = (plan: RepositoryConfigurationView) => {
                 const captured = JSON.stringify(plan);
-                const targetCurrent = plan.plan ? repositoryTargetGuard(plan.targetId, plan.plan.target) : guard;
+                const target = plan.plan?.target ?? plan.retainedRequest?.target;
+                const targetCurrent = target ? repositoryTargetGuard(plan.targetId, target) : guard;
                 return () => {
                     targetCurrent();
                     if (JSON.stringify(c.inspectRepositoryConfiguration(plan.planId)) !== captured)
@@ -543,19 +557,41 @@ export function repositoryCommands(host: Host) {
                 while (true) {
                     const fresh = current;
                     if (!plan.plan) {
-                        await show(t('repository.plan.previewUnavailable'), repositoryPlanText(plan, false, locale));
+                        const title = t('repository.plan.previewUnavailable'), detail = repositoryPlanText(plan, false, locale);
+                        const request = plan.retainedRequest;
+                        if (!request) {
+                            await show(title, detail);
+                            return;
+                        }
+                        if (!await showReviewAction({ show }, title, detail, t('repository.plan.retryPreview'))) return;
+                        fresh();
+                        const submit = previewSubmission(plan.targetId, request.target, plan);
+                        if (await submit(request.profile) === 'declined') {
+                            fresh();
+                            continue;
+                        }
                         return;
                     }
                     const canReviewApplication = repositoryApplicationReviewAvailable(plan);
+                    const previewOnly = repositoryPreviewOnly(plan);
                     const read = repositoryPlanReadAction(plan);
+                    const revisionSource = read ? undefined : c.inspectRepositoryRevisionSource(id);
+                    const suggestPreview = !!revisionSource && plan.nextAction !== 'applyRepositoryConfiguration';
                     const target = plan.plan.target;
-                    const repository = escapeDisplayControls(`${target.owner}/${target.repository}`);
-                    const title = t('repository.plan.title', { repository, phase: repositoryPhaseText(plan.phase, locale), revision: plan.revision });
-                    const selected = await pick(canReviewApplication ? title : title + '\n' + repositoryPlanNextAction(plan, locale), [
+                    const { repository, account, endpoint } = destinationFor(target);
+                    const title = [
+                        t('repository.plan.title', { repository, phase: repositoryPhaseText(plan.phase, locale), revision: plan.revision }),
+                        '#' + escapeDisplayControls(id),
+                        ...canReviewApplication && !suggestPreview ? [] : [repositoryPlanNextAction(plan, locale, suggestPreview)],
+                        ...previewOnly ? [t('repository.plan.previewOnly')] : [],
+                        account, endpoint
+                    ].join('\n');
+                    const selected = await pick(title, [
                         option('inspect', t('repository.plan.inspect')),
                         ...canReviewApplication ? [option('apply', t('repository.plan.reviewApply'))] : [],
+                        ...revisionSource ? [option('revise', t('repository.plan.retryPreview'))] : [],
                         ...read ? [option('reconcile', t(read))] : [],
-                        option('audit', t('repository.plan.audit')),
+                        ...previewOnly ? [] : [option('audit', t('repository.plan.audit'))],
                         option('back', t('repository.navigation.back')),
                     ]);
                     fresh();
@@ -565,6 +601,15 @@ export function repositoryCommands(host: Host) {
                         await show(t('repository.plan.inspectTitle'), repositoryPlanText(plan, false, locale));
                         fresh();
                         continue;
+                    }
+                    if (selected === 'revise') {
+                        if (!revisionSource) throw planChanged(id);
+                        const submit = previewSubmission(plan.targetId, target, plan, revisionSource);
+                        if (await submit(plan.plan.profile) === 'declined') {
+                            fresh();
+                            continue;
+                        }
+                        return;
                     }
                     const apply = selected === 'apply';
                     if (apply) {
@@ -576,7 +621,11 @@ export function repositoryCommands(host: Host) {
                         if (!reviewed)
                             continue;
                         fresh();
-                        const confirmation = t('repository.plan.confirmTitle', { id }) + '\n' + escapeDisplayControls(identity(target));
+                        const confirmation = [
+                            t('repository.plan.confirmTitle', { id, revision: plan.revision, account }),
+                            endpoint,
+                            repository,
+                        ].join('\n');
                         const decision = await pick(confirmation, [option('back', t('repository.plan.applyBack')),
                         option('apply', t('repository.plan.applyConfirm', { repository, revision: plan.revision }))]);
                         fresh();
@@ -590,9 +639,11 @@ export function repositoryCommands(host: Host) {
                         : 'repository.activity.auditSettings';
                     const result = await withCredential<RepositoryConfigurationView | RepositoryConfigurationAudit>(activity,
                         signal => apply
-                            ? c.applyRepositoryConfiguration({ planId: id, signal })
+                            ? c.applyRepositoryConfiguration({ planId: id, expectedRevision: plan.revision, signal })
                             : reconcile ? c.reconcileRepositoryConfiguration({ planId: id, signal }) : c.auditRepositoryConfiguration({ planId: id, signal }),
-                        fresh, 'configuration', { retryFileRead: correctConfigurationCredentialFile, ...interrupt ? { interrupt } : {} });
+                        fresh, 'configuration', {
+                        destination: targetInput(plan.targetId, target), retryFileRead: correctCredentialFile, ...interrupt ? { interrupt } : {}
+                    });
                     if (result === undefined) {
                         fresh();
                         continue;
@@ -636,16 +687,17 @@ export function repositoryCommands(host: Host) {
                 while (true) {
                     scopeCurrent();
                     const page = c.listRepositoryConfigurationPlans({ limit: 25, ...targetId ? { targetId } : {}, ...cursor ? { before: cursor } : {} });
+                    const ids = page.plans.map(plan => plan.planId);
                     const picked = await pick(t('repository.navigation.planList'), [
-                        ...page.plans.map(plan => ({
-                            value: `plan:${plan.planId}`, label: plan.state === 'RETAINED'
-                                ? t('repository.navigation.planRow',
-                                    {
-                                        repository: `${plan.target.owner}/${plan.target.repository}`,
-                                        phase: repositoryPhaseText(plan.recordedPhase, locale), revision: plan.revision, id: plan.planId
-                                    })
-                                : t('repository.navigation.unavailablePlanRow', { id: plan.planId })
-                        })),
+                        ...page.plans.map((plan, index) => {
+                            const id = escapeDisplayControls(plan.planId);
+                            if (plan.state === 'UNAVAILABLE')
+                                return historyChoice('plan', ids, index, t('repository.navigation.unavailablePlanRow', { id }));
+                            const { repository, account, endpoint } = destinationFor(plan.target);
+                            const status = t('repository.navigation.planStatus', { phase: repositoryPhaseText(plan.recordedPhase, locale), revision: plan.revision });
+                            return historyChoice('plan', ids, index, [repository, status, id, account, endpoint].join(' · '),
+                                status, account, endpoint, repository);
+                        }),
                         ...page.nextCursor ? [option('older', t('repository.navigation.olderPlans'))] : [],
                         ...stack.length ? [option('newer', t('repository.navigation.newerPlans'))] : [], option('back', t('repository.navigation.back')),
                     ], focused);
@@ -688,25 +740,25 @@ export function repositoryCommands(host: Host) {
                         throw Error('Selected repository target changed; reopen registered targets');
                 };
             };
-            const newPreview = async (targetId: string, target: RepositoryTarget) => {
+            const previewSubmission = (targetId: string, target: RepositoryTarget, stoppedPreview?: RepositoryConfigurationView,
+                revisionSource?: string) => {
                 const fresh = repositoryTargetGuard(targetId, target);
-                fresh();
-                const provider = 'provider' in target ? target.provider : 'github',
-                    mode = await choose('New configuration preview · ' + identity(target),
-                        ['Edit recommendation fields', 'Import private profile file', 'Cancel']);
-                if (!mode || mode === 'Cancel')
-                    return;
-                fresh();
-                let stoppedPreview: RepositoryConfigurationView | undefined;
-                const submit = async (profile: RepositoryProfile): Promise<'finished' | 'declined' | 'stopped'> => {
+                const provider = 'provider' in target ? target.provider : 'github';
+                return async (profile: RepositoryProfile): Promise<'finished' | 'declined' | 'stopped'> => {
                     const original = stoppedPreview;
                     const originalCurrent = original && configurationPlanGuard(original);
-                    const check = () => { fresh(); originalCurrent?.(); };
+                    const check = () => {
+                        fresh();
+                        originalCurrent?.();
+                        if (original?.plan && (!revisionSource || c.inspectRepositoryRevisionSource(original.planId) !== revisionSource))
+                            throw planChanged(original.planId);
+                    };
                     check();
                     const desired = structuredClone(profile);
                     if (('provider' in desired ? desired.provider : 'github') !== provider)
                         throw Error('Desired profile provider differs from the selected repository target');
-                    if (!await showReviewText({ show }, uiText(locale, 'repository.reviewPreviewTitle'), repositoryProfileText(desired, target, locale),
+                    const title = original ? t('repository.plan.retryPreview') : t('repository.reviewPreviewTitle');
+                    if (!await showReviewText({ show }, title, repositoryProfileText(desired, target, locale, original),
                         check, uiText(locale, 'review.only'), locale,
                         { next: uiText(locale, 'review.next'), finish: uiText(locale, 'repository.openPreviewCredentials') }))
                         return 'declined';
@@ -718,13 +770,14 @@ export function repositoryCommands(host: Host) {
                             ...original ? { continuationPlanId: original.planId } : {}
                         }),
                         check, 'configuration',
-                        { retryFileRead: correctConfigurationCredentialFile, interrupt });
+                        { destination: targetInput(targetId, target), retryFileRead: correctCredentialFile, interrupt });
                     if (result === undefined)
                         return interrupt.signal.aborted ? 'stopped' : 'declined';
                     completed = true;
                     retained = { planId: result.planId, workId: result.workId };
                     if (result.targetId !== targetId || original && (result.planId !== original.planId || result.workId !== original.workId ||
-                        result.revision !== original.revision + 1))
+                        result.operationId !== original.operationId || result.revision !== original.revision + 1 ||
+                        original.receiptIds.some(receipt => !result.receiptIds.includes(receipt))))
                         throw planChanged(original?.planId ?? result.planId);
                     const noticeKey = result.plan ? 'repository.plan.previewRetained' : 'repository.plan.previewNotAvailable';
                     notice(t(noticeKey, { id: result.planId, work: result.workId, phase: repositoryPhaseText(result.phase, locale) }));
@@ -742,6 +795,8 @@ export function repositoryCommands(host: Host) {
                         return 'stopped';
                     }
                     if (!result.plan) {
+                        fresh();
+                        configurationPlanGuard(result)();
                         await show(t('repository.plan.previewUnavailable'), detail);
                         return 'finished';
                     }
@@ -757,40 +812,43 @@ export function repositoryCommands(host: Host) {
                     }
                     return 'finished';
                 };
-                if (mode === 'Edit recommendation fields') {
+            };
+            const newPreview = async (targetId: string, target: RepositoryTarget) => {
+                const fresh = repositoryTargetGuard(targetId, target);
+                fresh();
+                const provider = 'provider' in target ? target.provider : 'github';
+                const mode = await pick(t('repository.navigation.preview') + '\n' + destinationFor(target).context, [
+                    option('edit', t('repository.profile.edit')), option('import', t('repository.profile.import')),
+                    option('cancel', t('repository.profile.cancel'))
+                ]);
+                if (!mode || mode === 'cancel')
+                    return;
+                fresh();
+                const submit = previewSubmission(targetId, target);
+                const fields = { ...integrationPresentation, input, guard: fresh };
+                if (mode === 'edit') {
                     let operation: 'update' | 'create' = 'update';
                     if (provider !== 'github') {
-                        const selected = await choose('Native protection operation · never inferred from a failed lookup',
-                            ['Update existing rule', 'Create new rule', 'Cancel']);
-                        if (!selected || selected === 'Cancel')
+                        const selected = await pick(t('repository.profile.operation'), [
+                            option('update', t('repository.profile.update')), option('create', t('repository.profile.create')),
+                            option('cancel', t('repository.profile.cancel'))
+                        ]);
+                        fresh();
+                        if (!selected || selected === 'cancel')
                             return;
-                        if (selected === 'Create new rule')
-                            operation = 'create';
-                        else if (selected !== 'Update existing rule')
-                            throw Error('Unknown native protection operation');
+                        operation = selected;
                     }
-                    const branch = await input('Literal branch / native protection rule · recommendation starting point', 'main');
+                    const branch = await readRecommendationBranch(fields, provider);
                     if (branch === undefined)
                         return;
                     await editRepositoryProfile({
-                        locale, choose, input, guard: fresh, show,
+                        ...fields, choose, show,
                         submit: async profile => await submit(profile) === 'finished'
                     }, provider, branch, operation);
                     return;
                 }
-                if (mode !== 'Import private profile file')
-                    throw Error('Unknown repository profile entry');
-                const file = await input('Private desired profile JSON file · canonical absolute path');
-                if (file === undefined)
-                    return;
-                let profile: RepositoryProfile;
-                try {
-                    profile = parseRepositoryConfigurationProfile(await readOwnerJson(file, c.listProjects().map(p => p.sourceRoot),
-                        'Repository configuration profile', 32768));
-                }
-                catch {
-                    throw Error('Cannot read desired profile. Use a valid private same-provider configuration file outside registered projects.');
-                }
+                const profile = await importRepositoryProfile(fields, provider, () => c.listProjects().map(p => p.sourceRoot));
+                if (!profile) return;
                 while (await submit(profile) === 'stopped') {
                     const retry = await pick(t('repository.plan.importedProfileRetained'), [option('back', t('repository.navigation.back')),
                     option('retry', t('repository.plan.retryPreview'))]);
@@ -800,16 +858,17 @@ export function repositoryCommands(host: Host) {
             const readPolicy = async (targetId: string, target: RepositoryTarget, assertAuditCurrent?: () => void) => {
                 const targetCurrent = repositoryTargetGuard(targetId, target);
                 const fresh = () => { assertAuditCurrent?.(); targetCurrent(); };
+                const destination = targetInput(targetId, target);
                 fresh();
                 let title = uiText(locale, 'repository.guidanceBranch');
                 let branch = '';
                 while (true) {
-                    const entered = await input(title, branch);
+                    const entered = await input(title, branch, destination(title));
                     fresh();
                     if (entered === undefined)
                         return;
                     branch = entered;
-                    if (!isRepositoryGuidanceBranch(branch)) {
+                    if (!isRepositoryGuidanceBranch(branch, target)) {
                         title = uiText(locale, 'repository.invalidGuidanceBranch');
                         continue;
                     }
@@ -825,7 +884,7 @@ export function repositoryCommands(host: Host) {
                                 throw error;
                             }
                         }, fresh, 'configuration',
-                            { retryFileRead: correctConfigurationCredentialFile, interrupt, interruptHint: 'interaction.interruptibleObservation' });
+                            { destination, retryFileRead: correctCredentialFile, interrupt, interruptHint: 'interaction.interruptibleObservation' });
                         fresh();
                     } catch (error) {
                         throw Error('Policy read for target ' + targetId + ' · branch ' + branch + ' failed: ' + (error instanceof Error ? error.message : 'Read unavailable'));
@@ -837,9 +896,17 @@ export function repositoryCommands(host: Host) {
                     if (result === undefined)
                         return;
                     completed = true;
-                    await show('Current branch policy observations · not complete policy or permission', repositoryGuidanceText(result, target, locale));
+                    await show(uiText(locale, 'repository.policyObservations'), repositoryGuidanceText(result, target, locale));
                     return;
                 }
+            };
+            // An action can finish while the form changes. Keep the original ID before rechecking the view.
+            const finishRetainedAction = <T>(result: T) => {
+                if (result !== undefined) {
+                    completed = true;
+                    guard();
+                }
+                return result;
             };
             const trackResource = async (targetId: string, target: RepositoryTarget) => {
                 if ('provider' in target)
@@ -876,24 +943,21 @@ export function repositoryCommands(host: Host) {
                     });
                 fresh();
                 const result = await withCredential('repository.activity.trackContribution', signal => c.trackRepositoryResource(request, signal),
-                    fresh, 'contribution');
+                    fresh, 'contribution', { destination: contributionInput(request), retryFileRead: correctCredentialFile });
                 if (!result)
                     return;
                 retainedResource = result.resourceId;
-                completed = true;
-                guard();
-                await show('GitHub resource tracked · original identity retained', display(result, 'repo contributions --resource ' + result.resourceId));
+                finishRetainedAction(result);
+                const title = result.observation === 'unavailable' ? t('repository.trackUnavailable')
+                    : result.missing.length ? t('repository.trackIncomplete') : t('repository.tracked');
+                await show(title, display(result, 'repo contributions --resource ' + result.resourceId));
             };
-            const refreshResource = async (resourceId: string, fresh: () => void) => {
+            const refreshResource = async (resourceId: string, fresh: () => void, request: ContributionResource) => {
                 const result = await withCredential('repository.activity.refreshContribution', signal => {
                     retainedResource = resourceId;
                     return c.refreshContributions({ resourceIds: [resourceId], signal });
-                }, fresh, 'contribution');
-                if (result !== undefined) {
-                    completed = true;
-                    guard();
-                }
-                return result;
+                }, fresh, 'contribution', { destination: contributionInput(request), retryFileRead: correctCredentialFile });
+                return finishRetainedAction(result);
             };
             const parentResource = async (request: {
                 childId: string;
@@ -911,22 +975,18 @@ export function repositoryCommands(host: Host) {
                             : 'Native read or link update unavailable'),
                             { cause: error });
                     }
-                }, fresh, 'contribution');
-                if (result !== undefined) {
-                    completed = true;
-                    guard();
-                }
-                return result;
+                }, fresh, 'contribution', { retryFileRead: correctCredentialFile });
+                return finishRetainedAction(result);
             };
             const prepareSummary = async (request: SummaryPublicationRequest, fresh: () => void) => {
-                const result = await withCredential('repository.activity.preparePublication', async (signal) => {
+                const result = await withCredential('repository.activity.preparePublication', async (signal, credential) => {
                     fresh();
                     const targetId = 'targetId' in request ? request.targetId : c.registerPublicationTarget(request.registration).targetId;
                     try {
                         const original = await c.prepareContributionSummaryPublication({
                             resourceId: request.resourceId,
                             revisionId: request.revisionId, targetId, signal
-                        });
+                        }, credential);
                         retainedPublication = original.operationId;
                         return original;
                     }
@@ -934,12 +994,8 @@ export function repositoryCommands(host: Host) {
                         throw Error('Summary preparation for original resource ' + request.resourceId + ' · publication target ' + targetId + ' unavailable: ' + (error instanceof Error ? error.message : 'Native preflight unavailable'),
                             { cause: error });
                     }
-                }, fresh, 'publication');
-                if (result !== undefined) {
-                    completed = true;
-                    guard();
-                }
-                return result;
+                }, fresh, 'publication', { retryFileRead: correctCredentialFile });
+                return finishRetainedAction(result);
             };
             const resumeSummaryPreparation = async (request: {
                 operationId: string;
@@ -947,28 +1003,24 @@ export function repositoryCommands(host: Host) {
                 revisionId: string;
                 targetId: string;
             }, fresh: () => void) => {
-                const result = await withCredential('repository.activity.preparePublication', async (signal) => {
+                const result = await withCredential('repository.activity.preparePublication', async (signal, credential) => {
                     retainedPublication = request.operationId;
                     try {
-                        return await c.prepareContributionSummaryPublication({ ...request, signal });
+                        return await c.prepareContributionSummaryPublication({ ...request, signal }, credential);
                     }
                     catch (error) {
                         throw Error('Preparation recovery for original publication ' + request.operationId + ' unavailable: ' + (error instanceof Error ? error.message : 'Native preflight unavailable'),
                             { cause: error });
                     }
-                }, fresh, 'publication');
-                if (result !== undefined) {
-                    completed = true;
-                    guard();
-                }
-                return result;
+                }, fresh, 'publication', { retryFileRead: correctCredentialFile });
+                return finishRetainedAction(result);
             };
             const reconcilePublication = async (operationId: string, fresh: () => void) => {
                 const interrupt = new AbortController();
-                const result = await withCredential('repository.activity.readPublicationResult', async (signal) => {
+                const result = await withCredential('repository.activity.readPublicationResult', async (signal, credential) => {
                     retainedPublication = operationId;
                     try {
-                        const view = await c.reconcilePublication({ operationId, signal });
+                        const view = await c.reconcilePublication({ operationId, signal }, credential);
                         return { view, interrupted: interrupt.signal.aborted };
                     }
                     catch (error) {
@@ -976,28 +1028,20 @@ export function repositoryCommands(host: Host) {
                             { cause: error });
                     }
                 }, fresh, 'publication', { interrupt });
-                if (result !== undefined) {
-                    completed = true;
-                    guard();
-                }
-                return result;
+                return finishRetainedAction(result);
             };
             const dispatchPublication = async (operationId: string, fresh: () => void) => {
-                const result = await withCredential('repository.activity.sendPublication', async (signal) => {
+                const result = await withCredential('repository.activity.sendPublication', async (signal, credential) => {
                     retainedPublication = operationId;
                     try {
-                        return await c.dispatchPublication({ operationId, signal });
+                        return await c.dispatchPublication({ operationId, signal }, credential);
                     }
                     catch (error) {
                         throw Error('Send for original publication ' + operationId + ' unavailable: ' + (error instanceof Error ? error.message : 'Native dispatch unavailable'),
                             { cause: error });
                     }
                 }, fresh, 'publication');
-                if (result !== undefined) {
-                    completed = true;
-                    guard();
-                }
-                return result;
+                return finishRetainedAction(result);
             };
             const retainedPublications = (id?: string) => browsePublications({
                 ...navigation, ...integrationPresentation, guard, choose, show,
@@ -1006,7 +1050,7 @@ export function repositoryCommands(host: Host) {
             }, c, id);
             const inspectTarget = async (targetId: string, target: RepositoryTarget) => {
                 const fresh = repositoryTargetGuard(targetId, target);
-                const title = t('repository.navigation.targetTitle', { identity: identity(target) });
+                const title = t('repository.navigation.targetTitle') + '\n' + destinationFor(target).context;
                 const actions = [option('identity', t('repository.navigation.identity')), option('policy', t('repository.navigation.policy')),
                 option('preview', t('repository.navigation.preview')), option('plans', t('repository.navigation.findPlans')),
                 ...!('provider' in target) ? [option('track', t('repository.navigation.track'))] : [], option('back', t('repository.navigation.back'))];
@@ -1043,13 +1087,17 @@ export function repositoryCommands(host: Host) {
                 while (true) {
                     guard();
                     const page = c.listRepositoryConfigurationTargets({ limit: 25, ...cursor ? { before: cursor } : {} });
+                    const ids = page.targets.map(row => row.targetId);
                     const empty = !page.targets.length && !cursor && !stack.length && !page.nextCursor;
                     const picked = await pick(t(empty ? 'repository.navigation.emptyTargets' : 'repository.navigation.targets'), [
-                        ...page.targets.map(target => ({
-                            value: `target:${target.targetId}`, label: target.state === 'RETAINED'
-                                ? identity(target.target) + ' · ' + target.targetId
-                                : t('repository.navigation.unavailableTargetRow', { id: target.targetId })
-                        })),
+                        ...page.targets.map((target, index) => {
+                            const id = escapeDisplayControls(target.targetId);
+                            if (target.state === 'UNAVAILABLE')
+                                return historyChoice('target', ids, index, t('repository.navigation.unavailableTargetRow', { id }));
+                            const destination = destinationFor(target.target);
+                            return historyChoice('target', ids, index, destination.row(id),
+                                destination.account, destination.endpoint, destination.repository);
+                        }),
                         ...empty ? [option('register', t('repository.menu.register'))] : [],
                         ...page.nextCursor ? [option('older', t('repository.navigation.olderTargets'))] : [],
                         ...stack.length ? [option('newer', t('repository.navigation.newerTargets'))] : [], option('back', t('repository.navigation.back')),
@@ -1080,30 +1128,57 @@ export function repositoryCommands(host: Host) {
                     await inspectTarget(selected.targetId, selected.target);
                 }
             };
-            const register = async () => {
+            const destination = async (purpose: 'register' | 'inspect') => {
                 const providers = ['github', 'gitea', 'gitlab'] as const;
-                const provider = await pick<typeof providers[number]>(t('repository.registration.provider'), providers.map(value => ({ value, label: value })));
-                if (!provider)
-                    return;
-                const base = provider === 'github'
-                    ? undefined
-                    : await input(t('repository.registration.apiBase'), provider === 'gitea'
-                        ? 'https://forge.example/api/v1'
-                        : 'https://gitlab.example/api/v4');
-                if (provider !== 'github' && base === undefined)
-                    return;
-                const owner = await input(t(provider === 'gitlab' ? 'repository.registration.namespace' : 'repository.registration.owner'));
-                if (owner === undefined)
-                    return;
-                const repository = await input(t('repository.registration.name'));
-                if (repository === undefined)
-                    return;
-                if (provider === 'github')
-                    validateGitHubConfigurationPath(owner, repository);
-                else {
-                    repositoryApiBase(provider, base!);
-                    validateRepositoryIdentityPath(provider, owner, repository);
+                const provider = await pick<typeof providers[number]>(t(purpose === 'register'
+                    ? 'repository.registration.provider' : 'repository.inspection.provider'), providers.map(value => ({ value, label: value })));
+                if (provider) return readRepositoryAddress({ input, guard, locale }, provider, purpose);
+            };
+            const inspect = async () => {
+                const address = await destination('inspect');
+                if (!address) return false;
+                const target = await readInspectionTarget({ input, guard, locale }, address);
+                if (!target) return false;
+                const { branch } = target;
+                const prompt = repositoryAddressPrompt(target, locale, host.inputSize?.bind(host));
+                const review = [
+                    prompt.text,
+                    t('repository.policyBranch', { branch: branch ? quoteText(branch) : t('repository.inspection.default') }),
+                    '', t('repository.inspection.destination')
+                ].join('\n');
+                if (!await showReviewAction({ show }, t('repository.inspection.review'), review, t('repository.inspection.credential')))
+                    return false;
+                const interrupt = new AbortController(), signal = AbortSignal.any([abort.signal, interrupt.signal]);
+                // A one-time read must never replace the controller's configured credentials.
+                const result = await chooseCredentialFile(file => withLeasedActivity(
+                    locale => uiText(locale, 'repository.activity.readBranchPolicy'), async () => {
+                        try {
+                            const { token } = await credential(file);
+                            guard();
+                            return await inspectRepository(target, token, signal);
+                        }
+                        catch (error) {
+                            if (!signal.aborted) throw error;
+                        }
+                    }, interrupt, 'interaction.interruptibleObservation'), guard, correctCredentialFile, prompt.field);
+                guard();
+                if (signal.aborted) {
+                    notice(t('repository.inspection.stopped'));
+                    return false;
                 }
+                if (!result) return false;
+                await showInspectionText({ show }, t('repository.inspection.title'), repositoryInspectionText(result, locale),
+                    guard, t('repository.inspection.readOnly'), locale, t('repository.inspection.next'));
+                return true;
+            };
+            const register = async () => {
+                const address = await destination('register');
+                if (!address) return;
+                const { provider, apiBase, owner, repository } = address;
+                const prompt = repositoryAddressPrompt(address, locale, host.inputSize?.bind(host));
+                if (!prompt.fits() && !await showReviewAction({ show }, t('repository.inspection.review'),
+                    prompt.text + '\n\n' + t('repository.registration.destination'), t('repository.registration.credential')))
+                    return;
                 const target = await chooseCredentialFile(file => track(withActivity(locale => uiText(locale, 'repository.activity.verifyIdentity'),
                     async () => {
                         const token = await credential(file);
@@ -1111,10 +1186,10 @@ export function repositoryCommands(host: Host) {
                         const args = { owner, repository, signal: abort.signal };
                         const result = provider === 'github'
                             ? await observeGitHubConfigurationTarget(openGitHubReadClient(token), args)
-                            : await observeNativeConfigurationTarget({ ...token, provider, apiBase: base! }, args);
+                            : await observeNativeConfigurationTarget({ ...token, provider, apiBase }, args);
                         guard();
                         return result;
-                    })), guard, correctConfigurationCredentialFile);
+                    })), guard, correctCredentialFile, prompt.field);
                 if (!target)
                     return;
                 guard();
@@ -1181,6 +1256,10 @@ export function repositoryCommands(host: Host) {
                     return completed ? 'completed' : 'cancelled';
                 let outcome: boolean | HostCommandOutcome = false;
                 switch (action) {
+                    case 'inspect':
+                        outcome = await inspect();
+                        if (argument === 'inspect') return outcome ? 'completed' : 'cancelled';
+                        break;
                     case 'targets':
                         await targets();
                         break;
@@ -1254,19 +1333,11 @@ export function repositoryCommands(host: Host) {
         }
     }];
     return {
-        commands: commands.map(command => ({ ...command, run: (...args: Parameters<HostCommand['run']>) => track(Promise.resolve(command.run(...args))) })),
+        commands: trackCommands(commands),
         async close() {
             closing = true;
             abort.abort(Error('Repository UI closing; retain original outcomes'));
-            while (owned.size)
-                await Promise.allSettled([...owned]);
-            if (cleanupFailures.size === 1)
-                throw [...cleanupFailures][0];
-            if (cleanupFailures.size > 1)
-                throw new AggregateError([...cleanupFailures], 'Integration registration cleanup UNKNOWN: ' + [...cleanupFailures].map(error => error &&
-                    typeof error === 'object' && 'recovery' in error
-                    ? String(error.recovery)
-                    : String(error)).join(' | '));
+            await drain();
         }
     };
 }

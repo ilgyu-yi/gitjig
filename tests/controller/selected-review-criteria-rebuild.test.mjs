@@ -11,6 +11,7 @@ import {pathToFileURL} from 'node:url';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
+import {copyCriteriaPayload} from './criteria-refresh-fixture.mjs';
 import {scripted} from './effect-fixture.mjs';
 import {readFixtureMetadataContext,fixtureSourceReadBatch,readFixtureSelectedReviewEvidence} from '../workflow/current-verification-fixture.mjs';
 import {createAssistantMessageEventStream} from '@earendil-works/pi-ai/compat';
@@ -19,8 +20,7 @@ test('compact current reviewer reaches original J without reconstructing an over
  const root=await temporaryDirectory('selected-review-criteria'),payload=path.join(root,'payload'),home=path.join(root,'home'),project=path.join(root,'project');let passed=false,c;const scopes=[],records=[];let fetches=0;const oldFetch=globalThis.fetch,oldTemp=process.env.TMPDIR;
  t.after(async()=>{await c?.close();globalThis.fetch=oldFetch;if(oldTemp===undefined)delete process.env.TMPDIR;else process.env.TMPDIR=oldTemp;assert.equal(fetches,0);assert.ok(scopes.every(s=>s.closed));if(passed&&process.env.GITJIG_RETAIN_REVIEW_CRITERIA_PROOF!=='1')await fs.rm(root,{recursive:true,force:true});else t.diagnostic('Retained compact selected review '+root);});
  globalThis.fetch=async()=>{fetches++;throw Error('No provider network in controlled selected-review criteria regression');};
- const installedRoot=path.dirname(await fs.realpath('dist'));await fs.mkdir(payload);await fs.cp(path.join(installedRoot,'dist'),path.join(payload,'dist'),{recursive:true});await fs.copyFile(path.join(installedRoot,'package.json'),path.join(payload,'package.json'));await fs.symlink(path.resolve('node_modules'),path.join(payload,'node_modules'),'dir');await fs.symlink(path.join(installedRoot,'runtime'),path.join(payload,'runtime'),'dir');
- for(const name of ['MISSION.md','PRINCIPLES.md','DESIGN.md','CONTRACTS.md'])await fs.copyFile(path.join(installedRoot,name),path.join(payload,name));
+ await copyCriteriaPayload(payload, path.dirname(await fs.realpath('dist')));
  const {loadCriteria}=await import(pathToFileURL(path.join(payload,'dist/controller/criteria.js'))),{prepareCriteriaDelivery}=await import(pathToFileURL(path.join(payload,'dist/workflow/criteria-delivery.js'))),design=await fs.readFile(path.join(payload,'DESIGN.md'),'utf8'),declaration={id:randomUUID(),workId:'controlled',epoch:1,role:'reviewer',stage:'fresh-review',artifactRoot:root,version:4};
  // Tune only a private explanatory D10 record, under the existing1MiB carrier
  // bound. Original operating clauses remain complete; production assets never change.

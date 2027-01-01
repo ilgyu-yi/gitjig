@@ -4,7 +4,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {integrationSendWorld} from './integration-send-fixture.mjs';
-import {execute} from './integration-read-fixture.mjs';
+import { runIntegrationTerminal } from './integration-preparation-terminal.mjs';
+import { sendCaseMs } from './integration-preparation-timeouts.mjs';
 import {translator} from '../../dist/ui/i18n.js';
 
 const profiles = [
@@ -18,7 +19,7 @@ const compact = text => text.replace(/\s/gu, '');
 
 for (const {locale, columns, checkpoint} of profiles) test(
     `actual terminal exact original send · ${locale} · ${columns} · synthetic procedure checkpoint=${checkpoint}`,
-    {timeout: 16000}, async t => {
+    { timeout: sendCaseMs(1) }, async t => {
         const f = await integrationSendWorld(t, {gate: false});
         const file = path.join(f.root, 'original-send-ui.json'), checkpointFile = path.join(f.root, 'synthetic-checkpoint.json');
         const output = file + '.terminal', observation = file + '.frame', database = path.join(f.home, 'state/controller.sqlite');
@@ -89,15 +90,14 @@ for (const {locale, columns, checkpoint} of profiles) test(
             GITJIG_TEST_SEND_CHECKPOINT: checkpointFile, GITJIG_RESULT_OBSERVATION: observation,
             ...(entry ? {GITJIG_TEST_CLI_ENTRY: path.resolve(entry)} : {}),
         };
-        await fs.writeFile(file, JSON.stringify({
+        const session = {
             command: [process.execPath, ...guard, '--import',
                 checkpoint ? './tests/ui/integration-send-checkpoint.mjs' : './tests/ui/integration-read-native-only.mjs',
                 '--import', './tests/ui/inspection-pty-observer.mjs', entry ?? 'dist/cli/entry.js'],
-            env, steps, columns, rows: 24, timeoutSeconds: 10, database, observation, output, gracefulShutdownSeconds: 3, noForceKill: true,
-        }), {mode: 0o600});
+            env, steps, columns, rows: 24, database, observation, output, noForceKill: true,
+        };
         try {
-            const result = JSON.parse((await execute('/usr/bin/python3', ['tests/cli/fork-ui-pty.py', file], {timeout: 14500, maxBuffer: 2**20})).stdout);
-            assert.deepEqual([result.exitCode, result.stages, result.terminalRestored], [0, steps.length, true]);
+            await runIntegrationTerminal(t, file, session);
             const readFrame = async index => {
                 const {frame} = JSON.parse(await fs.readFile(output + '.frame-' + index + '.json', 'utf8'));
                 return frame.join('\n');

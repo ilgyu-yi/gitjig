@@ -54,7 +54,32 @@ function activeEntries(entries: Entry[], leaf: string): Set<string> {
     while (cursor) { if (active.has(cursor)) fail(); const entry = map.get(cursor); if (!entry) fail(); active.add(cursor); cursor = entry.parentId; }
     return active;
 }
-function resolve(entries: Entry[], reference: Reference, expected: { launchId: string; sessionId: string }, leaf: string): string {
+/** A tool ID may be reused. Each call owns its following results up to
+ * the next same-ID call in physical order, including inactive branches.
+ * Build this index anew for each synchronous read of the mutable session. */
+function readIndex(entries: Entry[], leaf: string, references: readonly { reference: Reference }[]) {
+    const positions = new Map<string, number>(), calls = new Map<string, string>();
+    const results = new Map<string, Map<string, number>>();
+    for (const item of references) {
+        const tool = item?.reference?.toolCallId;
+        if (!identity(tool)) fail();
+        if (!results.has(tool)) results.set(tool, new Map());
+    }
+    for (const [index, entry] of entries.entries()) {
+        if (!positions.has(entry.id)) positions.set(entry.id, index);
+        if (entry.type !== 'message') continue;
+        const message = entry.message;
+        if (message?.role === 'assistant' && Array.isArray(message.content)) {
+            for (const part of message.content)
+                if (part?.type === 'toolCall' && results.has(part.id)) calls.set(part.id, entry.id);
+        } else if (message?.role === 'toolResult') {
+            const call = calls.get(message.toolCallId), matches = results.get(message.toolCallId);
+            if (call && matches) matches.set(call, matches.has(call) ? -1 : index);
+        }
+    }
+    return { entries, active: activeEntries(entries, leaf), positions, results };
+}
+function resolve(index: ReturnType<typeof readIndex>, reference: Reference, expected: { launchId: string; sessionId: string }): string {
     if (!exact(reference,
         ['version', 'id', 'launchId', 'sessionId', 'callEntryId', 'toolCallId', 'args', 'resultSha256', 'resultBytes', 'renderedSha256',
             'renderedBytes', 'proof']) ||
@@ -65,18 +90,16 @@ function resolve(entries: Entry[], reference: Reference, expected: { launchId: s
         reference.renderedBytes < 0 || !bindings(reference.proof, expected.launchId, reference.toolCallId))
         fail();
     const { id, ...record } = reference; if (id !== jsonSha256(record)) fail();
-    const active = activeEntries(entries, leaf), callIndex = entries.findIndex(entry => entry.id === reference.callEntryId), call = entries[callIndex];
-    const calls = (entry: Entry) => entry.type === 'message' && entry.message?.role === 'assistant' && Array.isArray(entry.message.content)
-        ? entry.message.content.filter((part: any) => part?.type === 'toolCall' && part.id === reference.toolCallId)
-        : [];
-    if (callIndex < 0 || !call || call.message?.stopReason !== 'toolUse' || !active.has(call.id) || calls(call).length !== 1 ||
-        calls(call)[0].name !== 'read' || !isDeepStrictEqual(readArgs(calls(call)[0].arguments), reference.args))
-        fail();
-    const next = entries.findIndex((entry, index) => index > callIndex && calls(entry).length > 0), end = next < 0 ? entries.length : next;
-    const results = entries.slice(callIndex + 1, end).filter(entry => entry.type === 'message' && entry.message?.role === 'toolResult' &&
-        entry.message.toolCallId === reference.toolCallId);
-    if (results.length !== 1 || !active.has(results[0]!.id)) fail();
-    const result = results[0]!, message = result.message;
+    const { entries, active, positions, results } = index;
+    const callIndex = positions.get(reference.callEntryId) ?? -1, call = entries[callIndex];
+    if (call?.type !== 'message' || call.message?.role !== 'assistant' || call.message.stopReason !== 'toolUse' ||
+        !Array.isArray(call.message.content) || !active.has(call.id)) fail();
+    const calls = call.message.content.filter((part: any) => part?.type === 'toolCall' && part.id === reference.toolCallId);
+    if (calls.length !== 1 || calls[0].name !== 'read' || !isDeepStrictEqual(readArgs(calls[0].arguments), reference.args)) fail();
+    const resultIndex = results.get(reference.toolCallId)?.get(call.id) ?? -1;
+    const result = entries[resultIndex];
+    if (resultIndex <= callIndex || !result || !active.has(result.id)) fail();
+    const message = result.message;
     if (message.toolName !== 'read' || message.isError !== false || !Array.isArray(message.content) || message.content.length !== 1 ||
         !exact(message.content[0], ['type', 'text']) || message.content[0].type !== 'text' || typeof message.content[0].text !== 'string')
         fail();
@@ -87,9 +110,9 @@ function resolve(entries: Entry[], reference: Reference, expected: { launchId: s
         fail();
     const proof = reference.proof;
     if (proof.kind === 'registered-input') {
-        const receipt = entries.find(entry => entry.id === proof.receiptEntryId);
+        const receiptIndex = positions.get(proof.receiptEntryId) ?? -1, receipt = entries[receiptIndex];
         if (!custom(receipt, 'gitjig.role-input-evidence-read') || !isDeepStrictEqual(receipt!.data, proof.receipt) || !active.has(receipt!.id) ||
-            entries.indexOf(receipt!) <= callIndex || entries.indexOf(receipt!) >= entries.indexOf(result))
+            receiptIndex <= callIndex || receiptIndex >= resultIndex)
             fail();
     }
     return result.id;
@@ -102,26 +125,28 @@ export function assertSourceReadObservations(entries: Entry[], expected: { launc
     if (!profiles.length && !seals.length) return;
     const headers = entries.filter(entry => entry.type === 'session');
     if (headers.length !== 1 || headers[0]!.id !== expected.sessionId || profiles.length !== 1 || seals.length !== 1) fail();
-    const profile = profiles[0]!, seal = seals[0]!, data = seal.data, active = activeEntries(entries, expected.checkpointLeafId);
+    const profile = profiles[0]!, seal = seals[0]!, data = seal.data;
     if (!exact(profile.data, ['version', 'launchId', 'sessionId']) || profile.data.version !== 1 || profile.data.launchId !== expected.launchId ||
         profile.data.sessionId !== expected.sessionId ||
         !exact(data, ['version', 'launchId', 'sessionId', 'profileEntryId', 'selectedFinalEntryId', 'references', 'sha256']) || data.version !== 1 ||
         data.launchId !== expected.launchId || data.sessionId !== expected.sessionId || data.profileEntryId !== profile.id ||
-        !Array.isArray(data.references) || data.references.length > 1024 || jsonSha256(data.references) !== data.sha256 || !active.has(profile.id) ||
-        !active.has(seal.id) || entries.indexOf(profile) >= entries.indexOf(seal))
+        !Array.isArray(data.references) || data.references.length > 1024 || jsonSha256(data.references) !== data.sha256)
         fail();
+    const index = readIndex(entries, expected.checkpointLeafId, data.references);
+    const profileIndex = entries.indexOf(profile), sealIndex = entries.indexOf(seal);
+    if (!index.active.has(profile.id) || !index.active.has(seal.id) || profileIndex >= sealIndex) fail();
     if (data.selectedFinalEntryId !== null) {
         const selected = entries.find(entry => entry.id === data.selectedFinalEntryId);
         if (!identity(data.selectedFinalEntryId) || selected?.type !== 'message' || selected.message?.role !== 'assistant' ||
-            selected.message.stopReason !== 'stop' || seal.parentId !== selected.id || entries.indexOf(seal) !== entries.indexOf(selected) + 1)
+            selected.message.stopReason !== 'stop' || seal.parentId !== selected.id || sealIndex !== entries.indexOf(selected) + 1)
             fail();
     }
     const ids = new Set<string>(), tools = new Set<string>();
     for (const item of data.references) {
         if (!exact(item, ['reference', 'toolResultEntryId']) || ids.has(item.reference?.id) || tools.has(item.toolResultEntryId) ||
-            !identity(item.toolResultEntryId) || entries.findIndex(entry => entry.id === item.reference?.callEntryId) <= entries.indexOf(profile))
+            !identity(item.toolResultEntryId) || (index.positions.get(item.reference?.callEntryId) ?? -1) <= profileIndex)
             fail();
-        if (resolve(entries, item.reference, expected, expected.checkpointLeafId) !== item.toolResultEntryId || entries.findIndex(entry => entry.id === item.toolResultEntryId) >= entries.indexOf(seal))
+        if (resolve(index, item.reference, expected) !== item.toolResultEntryId || (index.positions.get(item.toolResultEntryId) ?? -1) >= sealIndex)
             fail();
         ids.add(item.reference.id); tools.add(item.toolResultEntryId);
     }
@@ -176,15 +201,19 @@ export class SourceReadObservations {
     validatePersisted(): void {
         const entries = this.manager.getEntries() as Entry[], leaf = this.manager.getLeafId();
         if (!leaf) fail();
-        for (const { reference, projected } of this.pending)
-            if (projected)
-                resolve(entries, reference, { launchId: this.launchId, sessionId: this.sessionId }, leaf);
+        const projected = this.pending.filter(value => value.projected);
+        if (!projected.length) return;
+        const index = readIndex(entries, leaf, projected);
+        for (const { reference } of projected)
+            resolve(index, reference, { launchId: this.launchId, sessionId: this.sessionId });
     }
     seal(): void {
         if (this.attempted) return; this.attempted = true;
         const entries = this.manager.getEntries() as Entry[], leaf = this.manager.getLeafId(); if (!leaf) fail();
-        const expected = { launchId: this.launchId, sessionId: this.sessionId },
-            references = this.pending.filter(value => value.projected).map(({ reference }) => ({ reference, toolResultEntryId: resolve(entries, reference, expected, leaf) }));
+        const expected = { launchId: this.launchId, sessionId: this.sessionId };
+        const projected = this.pending.filter(value => value.projected);
+        const index = readIndex(entries, leaf, projected);
+        const references = projected.map(({ reference }) => ({ reference, toolResultEntryId: resolve(index, reference, expected) }));
         if (jsonByteLength(references) > 2 * 1024 * 1024) fail();
         const last = entries.at(-1);
         const selectedFinalEntryId = last?.type === 'message' && last.message?.role === 'assistant' && last.message.stopReason === 'stop' ? last.id : null;

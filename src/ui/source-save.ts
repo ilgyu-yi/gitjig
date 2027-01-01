@@ -1,22 +1,28 @@
 import { isAbsolute } from 'node:path';
 import type { Controller } from '../controller/controller.js';
+import { ControllerError, type Project } from '../controller/types.js';
 import { isSourceSaveBranchName } from '../controller/source-save-basis.js';
+import { projectDirectoryIdentity, sameProjectDirectory } from '../shared/project-directory.js';
 import type { EffectsProfile } from '../controller/effect-types.js';
 import type { SourceSnapshotPreparationStage } from '../controller/source-snapshot-proposals.js';
 import { chooseUiItem, type UiChoice } from './choices.js';
 import { showExactInspection, showReviewAction, showReviewText, type ReviewPageHost } from './exact-review.js';
-import { quoteIdentity, quoteText } from './inspection-text.js';
+import { escapeDisplayControls, escapeFileText, quoteIdentity, quoteText } from './inspection-text.js';
 import { uiText, type MessageId, type UiLocale } from './i18n.js';
-import { acceptsSingleLineInput, readSingleLineInput } from './product-input.js';
+import { acceptsSingleLineInput, fieldLayout, readSingleLineInput } from './product-input.js';
+import { inspectProjectCheckout, localOperand, runLocalObservation } from './local-observation.js';
+import { localGitSummary } from './local-presentation.js';
 
 export interface SourceSaveHost extends ReviewPageHost {
     locale: UiLocale;
+    conversationProject: string | null;
     signal: AbortSignal;
     guard(): void;
     guardOriginal?(): void;
     choose(title: string, labels: string[]): Promise<string | undefined>;
     chooseItems?(title: string, items: readonly UiChoice[]): Promise<string | undefined>;
     input(title: string, value: string, description?: string): Promise<string | undefined>;
+    inputSize?(): { columns: number; rows: number };
     notice(text: string): void;
     progress?<T>(title: string, task: (signal: AbortSignal, output?: (line: string) => void) => Promise<T>): Promise<T>;
 }
@@ -77,9 +83,8 @@ async function details(host: SourceSaveHost, title: string, value: unknown) {
 }
 
 /** Split the final escaped display, not the underlying byte window. */
-export function sourceFileDisplayParts(content: string): string[] {
-    const escaped = content.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu,
-        c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+export function sourceFileDisplayParts(content: string, header = ''): string[] {
+    const escaped = (header ? header + '\n\n' : '') + escapeFileText(content);
     const parts: string[] = [];
     for (let offset = 0; offset < escaped.length;) {
         let end = Math.min(offset + 32000, escaped.length);
@@ -94,7 +99,7 @@ async function inspectFile(host: SourceSaveHost, publication: Publication, name:
     while (true) {
         fresh(host); const window = await publication.readFile({ path: name, offset }); fresh(host);
         const header = text(host, 'save.fileHeader', { path: quoteText(name), offset: window.offset, total: window.totalBytes, sha: window.sha256 });
-        const parts = sourceFileDisplayParts(header + '\n\n' + window.text);
+        const parts = sourceFileDisplayParts(window.text, header);
         for (let index = 0; index < parts.length; index++) {
             const title = text(host, 'save.filePart', {
                 offset: window.offset,
@@ -284,7 +289,7 @@ async function saveField(host: SourceSaveHost, title: SaveMessage, initial: stri
         const entered = await host.input(text(host, title), value, description);
         fresh(host);
         return entered;
-    }, initial, text(host, 'save.fieldSingleLine'), value => valid(value) ? undefined : text(host, invalid));
+    }, initial, uiText(host.locale, 'common.singleLine'), value => valid(value) ? undefined : text(host, invalid));
 }
 
 export async function prepareSourceSave(host: SourceSaveHost, c: Controller, workId: string) {
@@ -357,13 +362,66 @@ export function sourceSaveStatus(original: OriginalSave) {
     return 'uncertain';
 }
 
+/** A later observation describes that check. The original save retains its own outcome. */
+function lastResultCheck(host: SourceSaveHost, original: RetainedSave) {
+    const read = original.nativeReads.at(-1);
+    if (!read) return;
+    if (!read.settlement) return text(host, 'save.lastCheckPending');
+    const commit = read.settlement.readback?.currentCommit;
+    if (!commit) return text(host, 'save.lastCheckUnavailable');
+    if (commit !== original.binding.projectedCommit) return text(host, 'save.lastCheckDifferent', { commit });
+    return text(host, read.settlement.classification === 'confirmed' ? 'save.lastCheckConfirmed' : 'save.lastCheckObserved');
+}
+
+/** The selected checkout may be a separate clone. Never use the saved send profile or re-read its branch here. */
+async function compareCheckout(host: SourceSaveHost, c: Controller, current: () => void, commit: string, record: string,
+    project: Project, destination: string) {
+    const directory = projectDirectoryIdentity(project.sourceRoot);
+    const title = text(host, 'save.compare');
+    if (!directory) {
+        await host.show(title, text(host, 'save.compareUnavailable'));
+        return;
+    }
+    const guard = () => {
+        current();
+        if (!c.listProjects().some(p => p.id === project.id && p.sourceRoot === project.sourceRoot) ||
+            !sameProjectDirectory(project.sourceRoot, directory))
+            throw Error(text(host, 'save.compareUnavailable'));
+    };
+    const operand = localOperand(host.locale, (prompt, value, issue) => {
+        const size = host.inputSize?.();
+        const space = size && fieldLayout(prompt, issue, size);
+        const context = [destination, uiText(host.locale, 'localGit.project', { project: quoteText(project.id) })]
+            .find(line => !space || space.height(line) <= space.available);
+        return host.input(prompt, value, [issue, context].filter(Boolean).join('\n') || undefined);
+    });
+    try {
+        const observation = await operand('git', uiText(host.locale, 'local.gitInput'), '', guard, binary => {
+            const run = (interrupt: AbortSignal) => runLocalObservation({ ...host, guard }, interrupt,
+                signal => inspectProjectCheckout(c, project, binary, signal));
+            return host.progress ? host.progress(uiText(host.locale, 'local.reading', { project: project.id }), run) : run(host.signal);
+        });
+        if (!observation) return;
+        guard();
+        const comparison = observation.head === '(initial)' ? 'save.compareUnborn'
+            : observation.head === commit ? 'save.compareSame' : 'save.compareDifferent';
+        await host.show(title, [
+            text(host, comparison), text(host, 'save.compareScope'), '', record, '', localGitSummary(observation, host.locale),
+        ].join('\n'));
+    } catch (error) {
+        if (!(error instanceof ControllerError) || error.code !== 'LOCAL_GIT_UNAVAILABLE') throw error;
+        current();
+        await host.show(title, [destination, error.message, error.recovery].join('\n'));
+    }
+}
+
 export interface SourceSaveHistoryScope {
     workId: string;
     historyOnly?: boolean;
     expectedOriginal?: RetainedSave;
 }
 
-/** Historical inspection requires no profile, current standing or Native query. */
+/** Reading the historical record requires no profile, current standing or Native query. */
 export async function inspectSourceSave(host: SourceSaveHost, c: Controller, operationId: string, announceOutcome = false,
     historyScope?: SourceSaveHistoryScope) {
     let sendDiagnostic: string | undefined;
@@ -383,9 +441,10 @@ export async function inspectSourceSave(host: SourceSaveHost, c: Controller, ope
         const current = read();
         if (announceOutcome) {
             const status = text(host, `save.${sourceSaveStatus(current)}`);
-            host.notice(current.state === 'RETAINED'
-                ? text(host, 'save.editorOutcome', { status, branch: quoteIdentity(current.binding.destinationRef) }) + '\n' + reopen
-                : status);
+            if (current.state === 'RETAINED') {
+                const saved = text(host, 'save.editorOutcome', { status, branch: quoteIdentity(current.binding.destinationRef) });
+                host.notice([saved, lastResultCheck(host, current), reopen].filter(Boolean).join('\n'));
+            } else host.notice(status);
         }
         return current;
     };
@@ -398,6 +457,7 @@ export async function inspectSourceSave(host: SourceSaveHost, c: Controller, ope
         }
         const phase = original.recordedPhase;
         const status = sourceSaveStatus(original);
+        const lastCheck = lastResultCheck(host, original);
         const target = text(host, status === 'confirmed' ? 'save.confirmedTarget' : 'save.intendedTarget', {
             branch: quoteIdentity(original.binding.destinationRef), commit: original.binding.projectedCommit,
         });
@@ -406,10 +466,11 @@ export async function inspectSourceSave(host: SourceSaveHost, c: Controller, ope
         const canCheck = sendIntentRecorded && ['UNKNOWN', 'CONFIRMED'].includes(phase);
         const fact = status === 'uncertain' ? text(host, sendIntentRecorded ? 'save.uncertainSendRecorded' : 'save.uncertainSendUnavailable') : undefined;
         const diagnostic = sendDiagnostic === undefined ? [] : [text(host, 'save.sendDiagnostic', { reason: quoteIdentity(sendDiagnostic) })];
-        const action = await choose(host, [text(host, `save.${status}`), fact, target, scope, ...diagnostic].filter(Boolean).join('\n'),
+        const action = await choose(host, [text(host, `save.${status}`), lastCheck, fact, target, scope, ...diagnostic].filter(Boolean).join('\n'),
             [['back', 'save.back'], ['details', 'save.details'],
             ...!historyScope?.historyOnly && canFirstSend(original) ? [['send', 'save.resumeSend'] as [string, SaveMessage]] : [],
-            ...canCheck ? [['read', 'save.check'] as [string, SaveMessage]] : []]);
+            ...canCheck ? [['read', 'save.check'] as [string, SaveMessage]] : [],
+            ...status === 'confirmed' ? [['followUp', 'save.followUp'] as [string, SaveMessage]] : []]);
         if (!action || action === 'back') return announceOutcome ? finish() : original;
         if (action === 'details') {
             await details(host, text(host, 'save.details'), sendDiagnostic === undefined ? original : { original, sendDiagnostic });
@@ -421,6 +482,34 @@ export async function inspectSourceSave(host: SourceSaveHost, c: Controller, ope
             if (JSON.stringify(read()) !== recorded)
                 throw Error(text(host, 'save.originalReviewChanged'));
         };
+        if (action === 'followUp') {
+            current();
+            const { projectId, projectRoot } = original.binding;
+            const record = [
+                text(host, 'save.followUpScope', { project: quoteText(projectId), root: quoteText(projectRoot) }),
+                target, ...lastCheck ? [lastCheck] : [],
+            ].join('\n');
+            const project = host.conversationProject && c.listProjects().find(p => p.id === host.conversationProject);
+            const destination = project && text(host, 'save.compareProject', {
+                project: quoteText(project.id), root: quoteText(project.sourceRoot),
+            });
+            const guidance = [
+                record, '', ...destination ? [destination, ''] : [],
+                text(host, 'save.followUpCheckout'),
+                host.conversationProject === projectId ? text(host, 'save.followUpHere') :
+                    text(host, 'save.followUpOriginal', { project: escapeDisplayControls(projectId) }),
+                text(host, 'save.followUpProject'),
+                text(host, 'save.followUpVerify', { inspect: uiText(host.locale, 'local.git') }),
+            ].join('\n');
+            const title = text(host, 'save.followUp');
+            if (!project || !destination) await host.show(title, guidance);
+            else if (await showReviewAction(host, title, guidance, text(host, 'save.compare'))) {
+                current();
+                await compareCheckout(host, c, current, original.binding.projectedCommit, record, project, destination);
+            }
+            current();
+            continue;
+        }
         const proposalId = original.binding.proposalId;
         let proposal: Awaited<ReturnType<Controller['inspectSourceSnapshotProposal']>> | undefined;
         try {
@@ -486,7 +575,8 @@ export async function inspectSourceSave(host: SourceSaveHost, c: Controller, ope
             if (!review)
                 continue;
             const remaining = review.execution ? review.execution.lim - review.execution.consumed - review.execution.reserved : 0;
-            const summary = [operands, text(host, 'save.readAllowance', { remaining }), ...review.holds.map(quoteText)].join('\n\n');
+            const summary = [operands, lastCheck, text(host, 'save.readAllowance', { remaining }), ...review.holds.map(quoteText)]
+                .filter(Boolean).join('\n\n');
             const reviewed = await showReviewText(host, text(host, 'save.checkScope'), summary, current, suffix, host.locale,
                 review.canRead ? advance : { ...advance, finish: text(host, 'save.reviewOptions') });
             if (!reviewed)

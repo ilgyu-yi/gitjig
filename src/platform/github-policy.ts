@@ -1,9 +1,10 @@
-import { hostedOperationSignal, nativeJsonTransport, type NativeJsonTransport, type ReadLimits } from './github-transport.js';
+import { checkGitHubRead, GitHubReadUnavailable, resolveReadLimits, githubReadSignal, hostedOperationSignal, nativeJsonTransport, type NativeJsonTransport, type ReadLimits } from './github-transport.js';
 import { GitHubReadClient } from './github-read-client.js';
+import { isLiteralGitRefPath } from '../shared/values.js';
 import { fixedClassicTransport, type ClassicObservation } from './github-classic.js';
 import { createNativeCapabilityObserver, createNativeRepositoryWriterObserver, type CapabilityTarget, type CapabilityObservation } from './github-capability.js';
 import {
-    normalizePolicyRule, normalizePolicySet, policyCanonical, policyHash, policyId, policyObject, policySetKey, policyText,
+    normalizeEffectiveRule, normalizePolicyRule, normalizePolicySet, policyCanonical, policyHash, policyId, policyObject, policySetKey, policyText,
     type NativePolicyRule, type NativePolicySet
 } from './github-policy-schema.js';
 export interface PolicyRequest {
@@ -77,6 +78,11 @@ interface Collection {
     applicable: string[];
     classic: ClassicObservation;
 }
+type BranchVisibility = 'unread' | Pick<HostedPolicyObservation, 'sets' | 'applicableSetKeys'>;
+interface GuidanceObservation {
+    policy: HostedPolicyObservation;
+    branch?: BranchVisibility;
+}
 const origin = 'https://api.github.com';
 function segment(value: string): string {
     if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$/.test(value) || value === '.' || value === '..')
@@ -84,8 +90,7 @@ function segment(value: string): string {
     return encodeURIComponent(value);
 }
 function branch(value: string): string {
-    if (!value || value.length > 1024 || /[\x00-\x20\x7f~^:?*\[\\]/.test(value) || value.startsWith('/') || value.endsWith('/') ||
-        value.includes('..') || value.includes('@{') || value.split('/').some(p => !p || p.startsWith('.') || p.endsWith('.') || p.endsWith('.lock')))
+    if (!value || value.length > 1024 || !isLiteralGitRefPath(value))
         throw Error('Unsupported literal policy branch');
     return encodeURIComponent(value);
 }
@@ -94,20 +99,10 @@ function commit(value: string) {
         throw Error('Expected exact native commit identity');
 }
 export function policyReadLimits(input?: Partial<ReadLimits>): ReadLimits {
-    const result: ReadLimits = {
-        requestTimeoutMs: 10000, responseBytes: 1024 * 1024, pages: 100, collectionBytes: 8 * 1024 * 1024,
-        collectionItems: 10000, ...input
-    };
-    const maxima: ReadLimits = {
-        requestTimeoutMs: 120000, responseBytes: 16 * 1024 * 1024, pages: 1000, collectionBytes: 64 * 1024 * 1024,
-        collectionItems: 100000
-    };
-    if (Object.keys(result).some(key => !Object.hasOwn(maxima, key)))
-        throw Error('Unsupported policy read limit');
-    for (const key of Object.keys(maxima) as (keyof ReadLimits)[])
-        if (!Number.isSafeInteger(result[key]) || result[key] < 1 || result[key] > maxima[key])
-            throw Error('Finite policy read limits required');
-    return result;
+    return resolveReadLimits(input, {
+        unsupported: 'Unsupported policy read limit',
+        invalid: 'Finite policy read limits required'
+    });
 }
 function arrayItems(value: unknown): number {
     if (Array.isArray(value))
@@ -142,6 +137,10 @@ class PolicyReader {
     constructor(private readonly native: NativeJsonTransport, private readonly limits: ReadLimits, private readonly normalPublic = false,
         private readonly normalAction: 'existing-ref-forward' | 'merge-pull-request' = 'existing-ref-forward') {}
     async observeTargetPolicy(input: PolicyRequest, callerSignal?: AbortSignal): Promise<HostedPolicyObservation> {
+        return (await this.observeGuidance(input, callerSignal)).policy;
+    }
+    /** Branch visibility is separate from action evidence, even for an administrator. */
+    async observeGuidance(input: PolicyRequest, callerSignal?: AbortSignal): Promise<GuidanceObservation> {
         const captured = structuredClone(input);
         segment(captured.target.owner);
         segment(captured.target.repository);
@@ -159,8 +158,8 @@ class PolicyReader {
         let requests = 0, bytes = 0, items = 0, latestRepo: unknown, capability: CapabilityObservation | null = null, before: Collection | null = null;
         let budgetFailure: string | null = null;
         const bounded: NativeJsonTransport = (url, request, requestedSignal) => {
-            signal.throwIfAborted();
-            requestedSignal?.throwIfAborted();
+            checkGitHubRead(signal);
+            checkGitHubRead(requestedSignal);
             if (url.origin !== origin)
                 throw Error('Policy native origin changed');
             if (requests >= this.limits.pages) {
@@ -168,7 +167,7 @@ class PolicyReader {
                 throw Error(budgetFailure);
             }
             requests++;
-            const requestSignal = requestedSignal && requestedSignal !== signal ? AbortSignal.any([signal, requestedSignal]) : signal;
+            const requestSignal = requestedSignal && requestedSignal !== signal ? githubReadSignal([signal, requestedSignal]) : signal;
             const native = this.native(url, request, requestSignal);
             return {
                 handoff: native.handoff, response: native.response.then(response => {
@@ -221,6 +220,10 @@ class PolicyReader {
                 },
                 ordinary, override, receipts, requests, bytes, items, conditions
             });
+        const incompleteAccess = (observed: CapabilityObservation) =>
+            output(noRoute('Actual native User/account/granted-scope operands unavailable'),
+                noRoute('Actual native User/account/granted-scope operands unavailable'), false, null,
+                [...observed.conditions, ...(budgetFailure ? [budgetFailure] : [])]);
         const get = async (route: string) => {
             const result = await read(new URL(route, origin), signal);
             if (result.status !== 200)
@@ -235,10 +238,12 @@ class PolicyReader {
                 throw Error('Policy target/head commit identity differs');
             return { id: policyText(r.node_id), commit: expected };
         };
+        let branchVisibility: BranchVisibility | undefined;
         const collect = async (): Promise<Collection> => {
             const base = await ref(captured.branch, captured.expectedBase), head = captured.referencedHead
                 ? await ref(captured.referencedHead.branch, captured.referencedHead.expectedCommit)
                 : null;
+            branchVisibility = 'unread';
             const list = await client.repositoryRulesets(captured.target.owner, captured.target.repository, signal),
                 metadata = new Map<string, Record<string, unknown>>(),
                 sets: NativePolicySet[] = [];
@@ -255,20 +260,22 @@ class PolicyReader {
                     segment(policyText(row.source));
                 const response = await client.repositoryRuleset(captured.target.owner, captured.target.repository, policyId(row.id), signal);
                 if (response.status !== 200)
-                    throw Error('Ruleset full detail unavailable');
+                    throw new GitHubReadUnavailable('Ruleset full detail unavailable');
                 const detail = normalizePolicySet(response.data);
                 if (policySetKey(detail) !== key || detail.nodeId !== policyText(row.node_id) || detail.enforcement !== row.enforcement)
                     throw Error('Ruleset list/detail identity or enforcement changed');
                 if (detail.sourceType === 'Organization') {
                     const corroboration = await client.organizationRuleset(detail.source, detail.id, signal);
                     if (corroboration.status !== 200)
-                        throw Error('Parent ruleset full detail unavailable');
+                        throw new GitHubReadUnavailable('Parent ruleset full detail unavailable');
                     const parent = normalizePolicySet(corroboration.data);
                     if (policyCanonical({ ...detail, currentBypass: null }) !== policyCanonical({ ...parent, currentBypass: null }))
                         throw Error('Parent ruleset details disagree across finite endpoints');
                 }
                 sets.push(detail);
             }
+            // An incomplete branch read cannot be retried or exposed as a partial collection.
+            branchVisibility = undefined;
             const effective = await client.branchRules(captured.target.owner, captured.target.repository, captured.branch, signal),
                 joined = new Map<string, string[]>();
             for (const raw of effective.items) {
@@ -300,16 +307,17 @@ class PolicyReader {
                 if (set.target === 'push' || rows)
                     applicable.push(key);
             }
+            branchVisibility = { sets, applicableSetKeys: applicable };
             const classic = await client.classicTargetProtection(captured.target.owner, captured.target.repository, captured.branch,
-                captured.target.repositoryNodeId, signal);
+                captured.target.repositoryNodeId, signal, captured.expectedBase);
             if (this.normalPublic && (classic.viewerCanAdminister !== true || classic.directRuleId !== null || classic.matchedRuleIds.length))
                 throw Error('Normal landing requires actual GraphQL admin and complete direct-null/no-classic agreement');
             if (this.normalPublic && sets.some(set => set.sourceType !== 'Repository'))
                 throw Error('Normal landing inherited/unknown ruleset source unsupported');
-            if (classic.target.oid !== captured.expectedBase)
-                throw Error('Classic comparison target differs from expected B');
             const rest = await client.branchProtection(captured.target.owner, captured.target.repository, captured.branch, signal);
-            if (![200, 404].includes(rest.status) || (rest.status === 200 && !classic.matchedRuleIds.length) ||
+            if (![200, 404].includes(rest.status))
+                throw new GitHubReadUnavailable('Classic REST protection unavailable');
+            if ((rest.status === 200 && !classic.matchedRuleIds.length) ||
                 (rest.status === 404 && classic.matchedRuleIds.length))
                 throw Error('Classic REST/visible matching observations unavailable or inconsistent');
             return { base, head, sets: sets.sort((a, b) => policySetKey(a).localeCompare(policySetKey(b))), applicable: applicable.sort(), classic };
@@ -317,9 +325,7 @@ class PolicyReader {
         try {
             capability = await cap.observePublicationCapability(capRequest, signal);
             if (capability.state !== 'matched')
-                return output(noRoute('Actual native User/account/granted-scope operands unavailable'),
-                    noRoute('Actual native User/account/granted-scope operands unavailable'), false, null,
-                    [...capability.conditions, ...(budgetFailure ? [budgetFailure] : [])]);
+                return { policy: incompleteAccess(capability), branch: 'unread' };
             if (policyObject(latestRepo).fork !== false)
                 throw Error('Initial landing profile requires explicit native nonfork repository; fork inheritance coverage unavailable');
             if (this.normalPublic && (captured.target.visibility !== 'public' || policyObject(latestRepo).private !== false))
@@ -337,13 +343,10 @@ class PolicyReader {
                     const { items } = await client.branchRules(owner, repository, captured.branch, signal);
                     const effective = new Map<string, { type: string; source: string; id: number; rules: NativePolicyRule[] }>();
                     for (const item of items) {
-                        const row = policyObject(item);
-                        const id = policyId(row.ruleset_id), type = policyText(row.ruleset_source_type), source = policyText(row.ruleset_source);
-                        if (type === 'Repository' ? source !== owner + '/' + repository : type === 'Organization' ? source !== owner : type !== 'Enterprise')
-                            throw Error('Effective rule source does not match the shared repository');
+                        const { type, source, id, rule } = normalizeEffectiveRule(item, owner, repository);
                         const key = policyCanonical([type, source, id]);
                         const set = effective.get(key) ?? { type, source, id, rules: [] };
-                        set.rules.push(normalizePolicyRule(row, true));
+                        set.rules.push(rule);
                         effective.set(key, set);
                     }
                     if (handoff) {
@@ -373,7 +376,9 @@ class PolicyReader {
                 assertMergeMethod();
                 const first = await collectShared();
                 const afterCap = await cap.observePublicationCapability(capRequest, signal);
-                if (afterCap.state !== 'matched' || afterCap.profile !== capability.profile ||
+                if (afterCap.state !== 'matched')
+                    return { policy: incompleteAccess(afterCap) };
+                if (afterCap.profile !== capability.profile ||
                     afterCap.credentialInstanceId !== capability.credentialInstanceId ||
                     policyCanonical(afterCap.grantedScopes) !== policyCanonical(capability.grantedScopes))
                     throw Error('Shared repository account or grants changed during observation');
@@ -385,17 +390,21 @@ class PolicyReader {
                     policy: first
                 });
                 return {
-                    ...output({ visiblePolicyFit: 'matched', state: 'unknown', conditions: [] },
-                        noRoute('Shared repository evidence grants no override'), true, fingerprint,
-                        ['Observed shared repository write access and effective rules for the exact ref']),
-                    profile: 'public-repository-writer/v1',
-                    normalVisibility: { profile: 'public-repository-writer/v1', fingerprintVersion: 'hosted-authority-fingerprint/v1', state: 'matched' },
-                    effectiveRules: first.sets.flatMap(set => set.rules),
+                    policy: {
+                        ...output({ visiblePolicyFit: 'matched', state: 'unknown', conditions: [] },
+                            noRoute('Shared repository evidence grants no override'), true, fingerprint,
+                            ['Observed shared repository write access and effective rules for the exact ref']),
+                        profile: 'public-repository-writer/v1',
+                        normalVisibility: { profile: 'public-repository-writer/v1', fingerprintVersion: 'hosted-authority-fingerprint/v1', state: 'matched' },
+                        effectiveRules: first.sets.flatMap(set => set.rules),
+                    }
                 };
             }
             before = await collect();
             const afterCap = await cap.observePublicationCapability(capRequest, signal);
-            if (afterCap.state !== 'matched' || afterCap.profile !== capability.profile ||
+            if (afterCap.state !== 'matched')
+                return { policy: incompleteAccess(afterCap) };
+            if (afterCap.profile !== capability.profile ||
                 afterCap.credentialInstanceId !== capability.credentialInstanceId ||
                 policyCanonical(afterCap.grantedScopes) !== policyCanonical(capability.grantedScopes) || policyObject(latestRepo).fork !== false)
                 throw Error('Native User/grants/visibility/fork state changed during policy observation');
@@ -444,23 +453,28 @@ class PolicyReader {
                         : ['Forward-only B ancestry/expected-old lease and current intrinsic procedure remain core obligations'])]
                 };
             };
-            return output(route(false), route(true), true, policyHash({
-                ...(this.normalPublic
-                    ? { version: 'hosted-authority-fingerprint/v1', profile: 'public-personal-owner-no-classic/v1' }
-                    : {}),
-                request: captured, nativeUser: capability.observedUserId, grantedScopes: capability.grantedScopes, policy: signature(before)
-            }),
-                [this.normalPublic
-                    ? 'Bounded public-owner native visibility profile is not universal visibility, permanent token authority or an effect permit'
-                    : 'Complete visible bounded inputs are not full visibility, token Contents-write or an effect permit',
-                    'Best-current native observation only: expected-old B does not lease external policy/permissions or a separate PR head',
-                    'No server policy CAS, native PR closure, self-account platform approval, or production activation is claimed']);
+            return {
+                policy: output(route(false), route(true), true, policyHash({
+                    ...(this.normalPublic
+                        ? { version: 'hosted-authority-fingerprint/v1', profile: 'public-personal-owner-no-classic/v1' }
+                        : {}),
+                    request: captured, nativeUser: capability.observedUserId, grantedScopes: capability.grantedScopes, policy: signature(before)
+                }),
+                    [this.normalPublic
+                        ? 'Bounded public-owner native visibility profile is not universal visibility, permanent token authority or an effect permit'
+                        : 'Complete visible bounded inputs are not full visibility, token Contents-write or an effect permit',
+                        'Best-current native observation only: expected-old B does not lease external policy/permissions or a separate PR head',
+                        'No server policy CAS, native PR closure, self-account platform approval, or production activation is claimed'])
+            };
         }
         catch (error) {
-            return output(noRoute('Required complete native policy input unavailable'), noRoute('Required complete native policy input unavailable'),
+            const policy = output(noRoute('Required complete native policy input unavailable'), noRoute('Required complete native policy input unavailable'),
                 false, null, [budgetFailure ?? (error instanceof Error
                     ? error.message
                     : 'Native policy observation unavailable')]);
+            // Never salvage the first pass after a failed corroboration or inconsistent evidence.
+            return !before && !budgetFailure && error instanceof GitHubReadUnavailable && branchVisibility
+                ? { policy, branch: branchVisibility } : { policy };
         }
     }
 }

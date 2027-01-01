@@ -1,7 +1,8 @@
 import { readGitLabCollection } from './repository-collection.js';
 import { readGiteaProtectionInventory } from './gitea-protection-inventory.js';
-import { validateRepositoryIdentityPath, nativeActorIdentity, nativeRepositoryIdentity } from './repository-identity.js';
-import { RepositoryReadError, repositoryReadTransport, type RepositoryReadOptions, type RepositoryResponse } from './repository-inspect-transport.js';
+import { isNativeInspectionBranch, validateRepositoryIdentityPath, nativeActorIdentity, nativeRepositoryIdentity } from './repository-identity.js';
+import { checkRepositoryRead, RepositoryReadError, repositoryReadTransport, type RepositoryReadOptions, type RepositoryResponse } from './repository-inspect-transport.js';
+import { hostedOperationSignal } from './github-transport.js';
 import { jsonSha256 } from '../shared/digest.js';
 import { isRecord } from '../shared/values.js';
 type Row = Record<string, unknown>;
@@ -106,6 +107,34 @@ export interface Receipt {
     bodyHash: string;
     bodyBytes: number;
 }
+/** A selected rule and the branch summary describe the same branch, even when one field is withheld. */
+function giteaSelection(branch: Record<string, RepositoryField> | undefined, inventory: RepositoryField<Record<string, RepositoryField>[]>) {
+    const flag = branch?.protected, native = branch?.effective_branch_protection_name;
+    const protectedBranch = flag?.state === 'OBSERVED' ? flag.value : undefined;
+    const name = native?.state === 'OBSERVED' && typeof native.value === 'string' ? native.value : undefined;
+    const required = protectedBranch === true || !!name;
+    const missing = (reason: string) => ({ required, rule: unavailable(reason) });
+    if (!branch || inventory.state !== 'OBSERVED')
+        return missing('Native branch or protection inventory unavailable');
+    if (!name)
+        return missing('Native effective-rule name missing or empty. Local wildcard precedence is not inferred.');
+    if (protectedBranch === false)
+        return missing('Native protection flag and named effective rule disagree. Refresh before using branch guidance.');
+    const matches = inventory.value.filter(row => {
+        const candidate = row.rule_name?.state === 'OBSERVED' ? row.rule_name : row.branch_name;
+        return candidate?.state === 'OBSERVED' && candidate.value === name;
+    });
+    if (matches.length !== 1)
+        return missing('Native effective rule is missing or ambiguous in visible inventory');
+    const rule = matches[0]!;
+    for (const key of ['required_approvals', 'enable_status_check', 'status_check_contexts']) {
+        const selected = rule[key], summary = branch[key];
+        if (selected?.state === 'OBSERVED' && summary?.state === 'OBSERVED' && jsonSha256(selected.value) !== jsonSha256(summary.value))
+            return missing('Native branch summary and selected rule disagree. Refresh before using effective-rule guidance.');
+    }
+    return { required, rule: { state: 'OBSERVED' as const, value: rule } };
+}
+
 /** Native provider observations only; never used as an agent effect permit or policy evaluator. */
 class RepositoryInspector {
     constructor(private readonly client: ReturnType<typeof repositoryReadTransport>) {}
@@ -117,11 +146,11 @@ class RepositoryInspector {
     }) {
         const { owner, repository, branch } = validateRepositoryInspectionTarget(this.client.provider, options.owner, options.repository, options.branch),
             { provider, base, limits } = this.client;
-        const signal = AbortSignal.any([AbortSignal.timeout(30000), ...(options.signal ? [options.signal] : [])]), receipts: Receipt[] = [];
+        const signal = hostedOperationSignal(options.signal), receipts: Receipt[] = [];
         let count = 0, bytes = 0, items = 0, exhausted = false;
         const budgetFailure = (message: string): never => { exhausted = true; throw fail(message); };
         const get = async (route: string) => {
-            signal.throwIfAborted();
+            checkRepositoryRead(signal);
             if (exhausted || count >= limits.pages)
                 budgetFailure('Operation-global repository request limit reached');
             count++;
@@ -129,6 +158,7 @@ class RepositoryInspector {
                 bytes += size; if (bytes > limits.collectionBytes)
                     budgetFailure('Operation-global repository byte limit reached');
             });
+            checkRepositoryRead(signal);
             receipts.push({
                 path: url.pathname + url.search, method: 'GET', status: response.status, bodyHash: response.bodyHash,
                 bodyBytes: response.bodyBytes
@@ -145,10 +175,11 @@ class RepositoryInspector {
             : '/projects/' + encodeURIComponent(requested);
         const repositoryOf = (row: Row) => {
             const { id, fullName } = nativeRepositoryIdentity(provider, row, requested);
-            const defaultBranch = row.default_branch === null ? null : text(row.default_branch);
-            return { id, fullName, defaultBranch, settings: fields(row, provider === 'gitea' ? giteaRepository : gitlabRepository) };
+            return { id, fullName, defaultBranch: row.default_branch, settings: fields(row, provider === 'gitea' ? giteaRepository : gitlabRepository) };
         };
-        const repo = repositoryOf(body(await get(lookup))),
+        // Compare the original field on recheck, but only expose and route a usable name.
+        const initial = repositoryOf(body(await get(lookup))),
+            repo = { ...initial, defaultBranch: isNativeInspectionBranch(initial.defaultBranch) ? initial.defaultBranch : null },
             route = provider === 'gitea' ? lookup : '/projects/' + repo.id,
             selected = branch ?? repo.defaultBranch;
         const observe = async <T>(operation: () => Promise<T>): Promise<RepositoryField<T>> => {
@@ -156,7 +187,7 @@ class RepositoryInspector {
                 return { state: 'OBSERVED', value: await operation() };
             }
             catch (error) {
-                signal.throwIfAborted();
+                checkRepositoryRead(signal);
                 if (exhausted)
                     throw error;
                 return unavailable(error instanceof RepositoryReadError
@@ -164,7 +195,7 @@ class RepositoryInspector {
                     : 'Native endpoint schema unavailable; inspect provider version and visibility');
             }
         };
-        const endpoint = async (path: string, parse: (row: Row) => unknown) => {
+        const endpoint = async <T>(path: string, parse: (row: Row) => T) => {
             const response = await get(path); if (response.status !== 200)
                 throw fail('Native endpoint unavailable (HTTP ' + response.status + '); inspect token permissions, provider version and feature availability');
             if (!isRecord(response.data))
@@ -185,11 +216,12 @@ class RepositoryInspector {
                     : { protected: boolean, developers_can_push: boolean, developers_can_merge: boolean, can_push: boolean })
             };
         };
-        const branchRoute = selected ? route + (provider === 'gitea' ? '/branches/' : '/repository/branches/') + encodeURIComponent(selected) : null;
+        const branchRoute = selected
+            ? route + (provider === 'gitea' ? '/branches/' : '/repository/branches/') + encodeURIComponent(selected) : null;
         const branchView = branchRoute
             ? await observe(() => endpoint(branchRoute, branchOf))
-            : unavailable('Repository has no default branch; select an existing explicit branch');
-        const collection = async (path: string, key: (row: Row) => string, project: (row: Row) => unknown) => (await readGitLabCollection(get, base,
+            : unavailable('No usable default branch was available. Select an existing branch.');
+        const collection = async <T>(path: string, key: (row: Row) => string, project: (row: Row) => T) => (await readGitLabCollection(get, base,
             path, key, count => {
                 items += count; if (items > limits.collectionItems)
                     budgetFailure('Operation-global repository item limit reached');
@@ -209,47 +241,23 @@ class RepositoryInspector {
         const approvalConfiguration = provider === 'gitlab'
             ? await observe(() => endpoint(route + '/approvals', row => fields(row, approvalSettings)))
             : undefined;
-        if (jsonSha256(repositoryOf(body(await get(route)))) !== jsonSha256(repo) || jsonSha256(actorOf(body(await get('/user')))) !== jsonSha256(actor))
+        if (jsonSha256(repositoryOf(body(await get(route)))) !== jsonSha256(initial) || jsonSha256(actorOf(body(await get('/user')))) !== jsonSha256(actor))
             throw fail('Repository or authenticated identity changed during inspection; refresh the exact target');
         if (branchRoute) {
             const later = await observe(() => endpoint(branchRoute, branchOf));
             if (jsonSha256(later) !== jsonSha256(branchView))
                 throw fail('Selected branch observation changed during inspection; refresh before using guidance');
         }
-        signal.throwIfAborted();
-        let effectiveRule: RepositoryField = unavailable('This provider does not expose Gitea effective-rule selection');
-        if (provider === 'gitea' && branchView.state === 'OBSERVED' && inventory.state === 'OBSERVED') {
-            const native = (branchView.value as ReturnType<typeof branchOf>).fields.effective_branch_protection_name;
-            if (native?.state === 'OBSERVED' && typeof native.value === 'string' && native.value) {
-                const matches = inventory.value.filter(raw => {
-                    const row = raw as Record<string, RepositoryField>;
-                    const name = row.rule_name?.state === 'OBSERVED' ? row.rule_name : row.branch_name;
-                    return name?.state === 'OBSERVED' && name.value === native.value;
-                });
-                effectiveRule = matches.length === 1
-                    ? { state: 'OBSERVED', value: matches[0] }
-                    : unavailable('Native effective rule is missing or ambiguous in visible inventory');
-                if (effectiveRule.state === 'OBSERVED') {
-                    const rule = effectiveRule.value as Record<string, RepositoryField>,
-                        branchFields = (branchView.value as ReturnType<typeof branchOf>).fields;
-                    if (['required_approvals', 'enable_status_check', 'status_check_contexts'].some(key => rule[key]?.state === 'OBSERVED' &&
-                        branchFields[key]?.state === 'OBSERVED' && jsonSha256(rule[key]!.value) !== jsonSha256(branchFields[key]!.value)))
-                        effectiveRule = unavailable('Native branch summary and selected rule disagree; refresh before using effective-rule guidance');
-                }
-            }
-            else
-                effectiveRule = unavailable('Native effective-rule name missing or empty; local wildcard precedence is not inferred');
-        }
-        const protectedFlag = branchView.state === 'OBSERVED' ? (branchView.value as ReturnType<typeof branchOf>).fields.protected : undefined;
-        const endpoints = [branchView, inventory, ...(provider === 'gitea' && protectedFlag?.state === 'OBSERVED' && protectedFlag.value === true
-            ? [effectiveRule]
-            : []),
+        checkRepositoryRead(signal);
+        const selection = provider === 'gitea' ? giteaSelection(branchView.state === 'OBSERVED' ? branchView.value.fields : undefined, inventory)
+            : undefined;
+        const endpoints = [branchView, inventory, ...(selection?.required ? [selection.rule] : []),
             ...(approvals ? [approvals] : []), ...(approvalConfiguration ? [approvalConfiguration] : [])];
         return {
             kind: 'repository-observation' as const, status: endpoints.some(e => e.state === 'UNAVAILABLE') ? 'PARTIAL' : 'OBSERVED', provider,
             apiBase: base.href, observedAt: new Date().toISOString(), actor, repository: repo, selectedBranch: selected,
             observations: {
-                branch: branchView, protectionInventory: inventory, ...(provider === 'gitea' ? { effectiveRule } : {}),
+                branch: branchView, protectionInventory: inventory, ...(selection ? { effectiveRule: selection.rule } : {}),
                 ...(approvals ? { approvalRules: approvals } : {}), ...(approvalConfiguration ? { approvalSettings: approvalConfiguration } : {})
             },
             receipts,

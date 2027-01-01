@@ -33,7 +33,7 @@
     "test:interaction:native": "npm run build && node --test --test-concurrency=1 tests/controller/interaction-native.test.mjs tests/controller/conversation-language.test.mjs tests/controller/assigned-language.test.mjs tests/pi/assigned-report-fixture.test.mjs tests/controller/conversation-result-notices-codec.test.mjs tests/controller/interaction-harvest.test.mjs",
     "test:ui:native": "npm run build && node --test tests/ui/native.test.mjs tests/ui/activity.test.mjs tests/ui/native-dialog-opening.test.mjs tests/ui/navigation.test.mjs tests/ui/clipboard.test.mjs",
     "test:ui:terminal": "npm run build && node --test --test-concurrency=1 tests/cli/conversation-pty.test.mjs tests/ui/*-pty.test.mjs tests/ui/draft-failure.test.mjs",
-    "test:interaction:runtime": "npm run build && node --test --test-concurrency=1 tests/controller/interaction-runtime.test.mjs tests/controller/interaction-nested.test.mjs tests/controller/interaction-cleanup.test.mjs tests/controller/interaction-leave.test.mjs tests/controller/interaction-bash.test.mjs tests/controller/interaction-manual.test.mjs tests/controller/manual-allowance-recovery.test.mjs tests/controller/manual-failure-settlement.test.mjs tests/controller/interaction-projects.test.mjs",
+    "test:interaction:runtime": "npm run build && node --test --test-concurrency=1 tests/controller/interaction-runtime.test.mjs tests/controller/owner-corrections-runtime.test.mjs tests/controller/interaction-nested.test.mjs tests/controller/interaction-cleanup.test.mjs tests/controller/interaction-leave.test.mjs tests/controller/interaction-bash.test.mjs tests/controller/interaction-manual.test.mjs tests/controller/manual-allowance-recovery.test.mjs tests/controller/manual-failure-settlement.test.mjs tests/controller/interaction-projects.test.mjs tests/controller/interaction-assignment-directory.test.mjs",
     "test:effects:source-initialized": "node tools/verify-changed.mjs --group sourceInitializedNative",
     "test:effects:source-proposal": "node tools/verify-changed.mjs --group sourceProposalRuntime",
     "test:effects:source-owner:metadata": "node tools/verify-changed.mjs --group sourceOwnerMetadata",
@@ -78,7 +78,7 @@
     "test:merge:runtime": "npm run build && node --test --test-concurrency=1 tests/controller/normal-landing-merge.test.mjs",
     "test:owner:activation": "npm run build && node --test --test-concurrency=1 tests/controller/owner-activation.test.mjs tests/controller/ordinary-owner-activation.test.mjs",
     "test:hosted:core": "npm run build && node --test --test-concurrency=1 tests/controller/hosted-family.test.mjs tests/controller/hosted-policy-ledger.test.mjs",
-    "test:hosted:runtime": "npm run build && node --test --test-concurrency=1 tests/controller/hosted-integration.test.mjs tests/controller/hosted-override.test.mjs tests/controller/hosted-visibility.test.mjs tests/controller/hosted-race.test.mjs tests/controller/hosted-crash.test.mjs tests/controller/hosted-boundary.test.mjs tests/controller/hosted-close.test.mjs tests/controller/hosted-policy-order.test.mjs tests/controller/hosted-policy-converse.test.mjs",
+    "test:hosted:runtime": "npm run build && node --test --test-concurrency=1 tests/controller/hosted-integration.test.mjs tests/controller/hosted-maintainer.test.mjs tests/controller/hosted-override.test.mjs tests/controller/hosted-visibility.test.mjs tests/controller/hosted-race.test.mjs tests/controller/hosted-crash.test.mjs tests/controller/hosted-boundary.test.mjs tests/controller/hosted-close.test.mjs tests/controller/hosted-policy-order.test.mjs tests/controller/hosted-policy-converse.test.mjs tests/controller/normal-landing-crash-clean.test.mjs tests/controller/normal-landing-crash-quarantine.test.mjs",
     "test:installation:core": "npm run build && node --test --test-concurrency=1 tests/installation/handshake-context.test.mjs tests/installation/tree.test.mjs tests/installation/fixture-relocation.test.mjs tests/installation/backup-gate.test.mjs tests/installation/bound-gate.test.mjs tests/installation/child-lifetime.test.mjs tests/installation/supervisor-signals.test.mjs",
     "test:workflow:amendments": "npm run build && node --test --test-concurrency=1 tests/workflow/check-amendment-protocol.test.mjs tests/controller/check-amendment-runtime.test.mjs tests/controller/check-amendment-revision.test.mjs tests/controller/criteria-refresh-runtime.test.mjs",
     "test:contributions:discovery": "npm run build && node --test --test-concurrency=1 tests/contributions/discovery.test.mjs tests/cli/contribution-discovery.test.mjs tests/ui/contribution-browser.test.mjs tests/ui/contribution-browser-pty.test.mjs tests/ui/contribution-actions.test.mjs tests/ui/contribution-actions-pty.test.mjs tests/ui/contribution-parent.test.mjs tests/ui/contribution-parent-pty.test.mjs",
@@ -136,7 +136,7 @@
     "@earendil-works/pi-ai": "1.6.1",
     "@earendil-works/pi-coding-agent": "1.6.1",
     "@earendil-works/pi-tui": "1.6.1",
-    "@gitjig/pi-claude-bridge-host": "file:vendor/gitjig-pi-claude-bridge-host-0.9.0-gitjig.35.tgz",
+    "@gitjig/pi-claude-bridge-host": "file:vendor/gitjig-pi-claude-bridge-host-0.9.0-gitjig.36.tgz",
     "typebox": "1.3.27"
   },
   "devDependencies": {

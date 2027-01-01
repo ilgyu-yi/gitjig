@@ -26,6 +26,9 @@ test('original target/plan discovery is bounded and stays a pure retained read e
  const targets=decode(await call('targets',['--limit','1']));assert.equal(targets.targets[0].targetId,other.targetId);assert.equal(targets.nextCursor,other.targetId);const second=decode(await call('targets',['--limit','1','--before',targets.nextCursor]));assert.equal(second.targets[0].targetId,target.targetId);assert.equal(second.nextCursor,null);
  const page=decode(await call('plans',['--target',target.targetId,'--limit','2']));assert.deepEqual(page.plans.map(p=>p.planId),[plans[2].planId,plans[1].planId]);const rest=decode(await call('plans',['--target',target.targetId,'--limit','2','--before',page.nextCursor]));assert.equal(rest.plans[0].planId,plans[0].planId);assert.equal(rest.plans[0].workId,plans[0].workId);assert.equal(rest.plans[0].recordedPhase,'UNKNOWN');assert.equal(decode(await call('plans',['--target',other.targetId])).plans.length,0);
  for(const args of [['plans','--target',other.targetId,'--before',plans[0].planId],['targets','--before',plans[0].planId],['plans','--limit','101']])assert.equal((await call(args[0],args.slice(1))).code,2);
+ const detail=await call('plan',['--plan',plans[0].planId]);
+ assert.equal(detail.code,0,detail.stderr);
+ assert.equal(JSON.parse(detail.stdout).steps[0].state,'INVOKING');
  assert.equal(snapshot(file),before,'Discovery must not recover pending runs, settle allowance or change any ledger table');assert.equal(server.requests.length,requests);
  c=await openController({installationHome:home},{managementOnly:true});assert.throws(()=>c.listRepositoryConfigurationTargets({limit:0}));assert.throws(()=>c.listRepositoryConfigurationPlans({unexpected:1}));
  c.store.run("UPDATE effect_targets SET data=json_set(data,'$.kind','github-configuration') WHERE id=?",target.targetId);assert.equal(c.listRepositoryConfigurationTargets().targets.find(t=>t.targetId===target.targetId).state,'UNAVAILABLE');

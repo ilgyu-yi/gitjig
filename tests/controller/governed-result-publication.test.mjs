@@ -6,6 +6,8 @@ import os from 'node:os';
 import { createHash } from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
+import { openController } from '../../dist/controller/index.js';
+import { assignmentDispatchToken } from '../../dist/controller/assignment-authority.js';
 import { structuredAssignmentWorld } from './structured-assignment-fixture.mjs';
 import { prepareGovernedResult, readGovernedDetail } from '../../dist/controller/governed-result.js';
 import { inspectConversationResultDetail } from '../../dist/controller/conversation-results.js';
@@ -58,7 +60,16 @@ function selectedReading(c,child){
 
 test('original governed dispatch publishes compact inline outcome and exact immutable rich detail', async t => {
     const f=await structuredAssignmentWorld(t);let original;
-    f.onGoverned((child,result)=>{Object.assign(result,rich(result));original=JSON.parse(JSON.stringify({...result,state:'ACTIVE',recordedResult:f.c.inspectChangeResult(child.workId),selectedEvidence:{selectionIdsDigest:hash(JSON.stringify({})),sourceImpactsDigest:hash(JSON.stringify(f.c.interactions.impacts(child.workId))),checkIds:[],reviewLaunchIds:[]}}));});
+    f.onGoverned((child, result) => {
+        Object.assign(result, rich(result));
+        const selectedEvidence = {
+            assignmentDispatchDigest: assignmentDispatchToken(f.c.store, child.assignmentId),
+            selectionIdsDigest: hash(JSON.stringify({})),
+            sourceImpactsDigest: hash(JSON.stringify(f.c.interactions.impacts(child.workId))),
+            checkIds: [], reviewLaunchIds: [],
+        };
+        original = structuredClone({...result, state: 'ACTIVE', recordedResult: f.c.inspectChangeResult(child.workId), selectedEvidence});
+    });
     await f.assign();
     const assignment=f.c.store.one('SELECT * FROM conversation_assignments WHERE id=?',f.child.assignmentId),data=JSON.parse(assignment.data),pub=f.c.inspectConversationResult(data.resultId);
     assert.notEqual(f.c.inspectConversation(f.child.conversationId).generation,f.c.store.one('SELECT generation FROM works WHERE id=?',f.child.workId).generation,'Conversation/work counters are distinct authority domains');
@@ -77,6 +88,82 @@ test('original governed dispatch publishes compact inline outcome and exact immu
     let cursor=0,text='';do{const page=await inspectConversationResultDetail(f.c.store,f.home,{resultId:data.resultId,cursor,fingerprint:data.result.detailRef.sha256});assert.ok(Buffer.byteLength(JSON.stringify(page))<=8192);text+=page.text;cursor=page.nextCursor;}while(cursor!==null);
     assert.equal(hash(text),data.result.detailRef.sha256);f.pass();
 });
+
+for (const scenario of ['preserves the settled observation', 'retains an unavailable assessment', 'refuses a changed epoch']) {
+    const drift = scenario === 'refuses a changed epoch';
+    const unavailable = scenario === 'retains an unavailable assessment';
+    test('close during governed detail storage ' + scenario, async t => {
+        const f = await structuredAssignmentWorld(t);
+        const open = fs.open;
+        const entered = Promise.withResolvers(), gate = Promise.withResolvers();
+        f.onGoverned((child, result) => {
+            if (unavailable) {
+                // A damaged unselected launch makes the assessment unavailable. The work identity is intact.
+                f.c.store.run(`INSERT INTO role_launches SELECT ?,work,id,'planner',epoch,
+                    'UNUSABLE','none','{' FROM runs WHERE work=? LIMIT 1`, 'damaged-' + child.workId, child.workId);
+            }
+            Object.assign(result, rich(result), { reviewReady: false });
+        });
+        fs.open = async (...args) => {
+            const handle = await open(...args);
+            if (String(args[0]).startsWith(path.join(f.home, 'artifacts', '.governed-detail-'))) {
+                entered.resolve();
+                await gate.promise;
+            }
+            return handle;
+        };
+        let closing, pending;
+        try {
+            pending = f.assign();
+            await archiveEntered(entered.promise, pending);
+            const { workId, assignmentId } = f.child;
+            const before = f.c.inspectChangeResult(workId);
+            if (unavailable) assert.match(before.blocked.join(), /Current procedure assessment unavailable/);
+            const runs = f.c.store.all('SELECT id FROM runs ORDER BY rowid');
+            let closed = false;
+            closing = f.c.close().then(() => { closed = true; });
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(closed, false);
+            assert.throws(() => f.c.inspectChangeResult(workId), /closing/i);
+            if (drift) f.c.store.run('UPDATE works SET epoch=epoch+1 WHERE id=?', workId);
+            gate.resolve();
+            await Promise.all([pending, closing]);
+            const reopened = await openController({ installationHome: f.home });
+            try {
+                const db = reopened.store;
+                assert.deepEqual(db.all('SELECT id FROM runs ORDER BY rowid'), runs);
+                const assignment = db.one('SELECT * FROM conversation_assignments WHERE id=?', assignmentId);
+                const data = JSON.parse(assignment.data);
+                assert.equal(assignment.state, 'UNAVAILABLE');
+                assert.equal(db.one('SELECT state FROM conversation_dependencies WHERE assignment=?', assignmentId).state, 'PENDING');
+                const rows = db.all('SELECT id FROM conversation_results WHERE work=?', workId);
+                if (drift) {
+                    assert.equal(rows.length, 0);
+                    assert.equal(data.resultId, undefined);
+                    assert.equal(data.launchResultUnavailable, true);
+                    assert.match(data.error, /Original governed result context changed/);
+                } else {
+                    assert.equal(rows.length, 1);
+                    assert.equal(data.resultId, rows[0].id);
+                    const stored = reopened.inspectConversationResult(data.resultId);
+                    assert.equal(stored.workId, workId);
+                    assert.equal(stored.assignmentId, assignmentId);
+                    assert.equal(stored.result.reviewReady, false);
+                    assert.equal(data.launchResultUnavailable, undefined);
+                    const detail = await readGovernedDetail(f.home, stored.result.detailRef);
+                    assert.deepEqual(JSON.parse(detail).recordedResult, JSON.parse(JSON.stringify(before)));
+                }
+            } finally {
+                await reopened.close();
+            }
+            f.pass();
+        } finally {
+            gate.resolve();
+            fs.open = open;
+            await Promise.allSettled([pending, closing]);
+        }
+    });
+}
 
 test('original publication refuses a reading from another work without releasing its wait',async t=>{
     const f=await structuredAssignmentWorld(t),inspect=f.c.ordinary.h.inspectResult;

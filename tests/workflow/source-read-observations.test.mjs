@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import {syncBuiltinESMExports} from 'node:module';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
 import {createAssistantMessageEventStream} from '@earendil-works/pi-ai/compat';
+import {SessionManager} from '@earendil-works/pi-coding-agent';
 import {initializePiHost} from '../../dist/pi/index.js';
 import {prepareSourceDelivery} from '../../dist/workflow/source-delivery.js';
 import {runRole} from '../../dist/workflow/index.js';
@@ -14,6 +15,60 @@ import {SourceReadObservations,assertSourceReadObservations,assertSourceReadSele
 import {sha256} from '../../dist/shared/digest.js';
 const usage={input:0,output:0,cacheRead:0,cacheWrite:0,totalTokens:0,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}};
 const profile='gitjig.source-read-observation-profile/v1',census='gitjig.source-read-observation-census/v1';
+
+test('read authentication follows the current branch and separates repeated tool call IDs', t => {
+    const manager = SessionManager.inMemory('/controlled-source-reads'), launchId = 'read-launch', toolCallId = 'reused';
+    const reader = new SourceReadObservations(manager, launchId);
+    const read = text => {
+        const args = { path: 'source.txt' }, content = [{ type: 'text', text }];
+        const call = manager.appendMessage({ role: 'assistant', stopReason: 'toolUse',
+            content: [{ type: 'toolCall', name: 'read', id: toolCallId, arguments: args }] });
+        const receipt = { launchId, toolCallId, startLine: 1, endLine: 1, rangeSha256: sha256(text),
+            boundary: 'host-rendered', manifestId: 'input', sha256: sha256(text) };
+        const receiptEntryId = manager.appendCustomEntry('gitjig.role-input-evidence-read', receipt);
+        const result = { content, structuredContent: text };
+        reader.capture({ toolCallId, args, result }, { kind: 'registered-input', receiptEntryId, receipt });
+        const projected = reader.project({ type: 'tool_execution_end', toolName: 'read', isError: false, toolCallId, result });
+        const entry = manager.appendMessage({ role: 'toolResult', toolName: 'read', isError: false, toolCallId, content });
+        return { call, entry, receiptEntryId, reference: projected.result.referenceId };
+    };
+    const first = read('one'), second = read('two');
+    let links = 0;
+    const entries = structuredClone(manager.getEntries());
+    const measured = entries.map(entry => ({ ...entry, get parentId() { ++links; return entry.parentId; } }));
+    const snapshot = t.mock.method(manager, 'getEntries', () => measured);
+    reader.validatePersisted();
+    assert.equal(links, entries.length, 'authenticate the current ancestry once for the whole request');
+    measured.find(e => e.id === first.entry).message.content[0].text = 'changed';
+    assert.throws(() => reader.validatePersisted(), /SOURCE_READ_OBSERVATION/);
+    snapshot.mock.restore();
+    manager.branch(first.entry);
+    assert.throws(() => reader.validatePersisted(), /SOURCE_READ_OBSERVATION/);
+    manager.branch(second.entry);
+    reader.validatePersisted();
+    reader.seal();
+    const sealed = [manager.getHeader(), ...manager.getEntries()];
+    const expected = { launchId, sessionId: manager.getSessionId(), checkpointLeafId: manager.getLeafId() };
+    assert.equal(readSourceReadObservationResult(sealed, first.reference, expected).structuredContent, 'one');
+    assert.equal(readSourceReadObservationResult(sealed, second.reference, expected).structuredContent, 'two');
+    const position = id => sealed.findIndex(e => e.id === id);
+    const call = sealed[position(first.call)], result = sealed[position(first.entry)];
+    // Off-branch entries still participate in the physical result window.
+    const duplicate = { ...result, id: 'other-result' };
+    const boundary = { ...call, id: 'other-call', message: { ...call.message,
+        content: [{ ...call.message.content[0], name: 'another-tool' }] } };
+    const insert = (at, ...extra) => assertSourceReadObservations(sealed.toSpliced(position(at), 0, ...extra), expected);
+    const repeatedCall = { ...call, message: { ...call.message, content: [...call.message.content, ...call.message.content] } };
+    assert.throws(() => assertSourceReadObservations(sealed.with(position(first.call), repeatedCall), expected), /SOURCE_READ_OBSERVATION/);
+    assert.throws(() => insert(second.call, call), /SOURCE_READ_OBSERVATION/);
+    assert.throws(() => insert(second.call, duplicate), /SOURCE_READ_OBSERVATION/);
+    assert.throws(() => insert(first.entry, boundary), /SOURCE_READ_OBSERVATION/);
+    insert(second.call, boundary, duplicate);
+    const reordered = sealed.slice();
+    const [receipt] = reordered.splice(position(first.receiptEntryId), 1);
+    reordered.splice(position(first.entry), 0, receipt);
+    assert.throws(() => assertSourceReadObservations(reordered, expected), /SOURCE_READ_OBSERVATION/);
+});
 
 test('actual native authenticated source Reads beyond observation bound retain original bytes and survive cold selection',{timeout:120000},async t=>{
  const root=await temporaryDirectory('source-read-observations');let passed=false;t.after(()=>passed?fs.rm(root,{recursive:true,force:true}):console.error('Retained failed source Read fixture: '+root));

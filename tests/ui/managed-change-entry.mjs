@@ -26,5 +26,5 @@ ChangeCore.prototype.drive=async function(input){
  if(cfg.fail)throw Error('CONTROLLED_SOURCE_FAILURE');
  return this.inspect(input.workId);
 };
-process.argv=[process.execPath,path.resolve('dist/cli/entry.js'),'conversation','ui','--home',cfg.home,'--conversation',cfg.cid];
+process.argv=[process.execPath,path.resolve('dist/cli/entry.js'),'conversation','ui','--home',cfg.home,'--conversation',cfg.cid,...(cfg.uiArgs??[])];
 await import('../../dist/cli/entry.js');await record();

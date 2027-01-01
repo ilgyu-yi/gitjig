@@ -31,6 +31,10 @@ export function rolePresentationStage(role: unknown, stage: unknown): RolePresen
     if (role === 'adjudicator' && stage === 'planning-adjudication' ||
         role === 'reviewer' && stage === 'consumer-control-proposal') return stage;
 }
+export interface IndependentConversationOptions {
+    projectId?: string | null;
+    initialDraft?: string;
+}
 export interface ConversationView {
     conversationId: string;
     label: string;
@@ -143,7 +147,12 @@ export type RunConversationOptions = ConversationModelRequest & {
     } | {
         kind: 'navigate-tree';
         entryId: string;
+    } | {
+        kind: 'bash';
+        command: string;
+        excludeFromContext: boolean;
     };
+    /** Accepted only with a matching owner shell input. Normalized to a manual action at entry. */
     userBash?: {
         command: string;
         excludeFromContext: boolean;
@@ -151,10 +160,15 @@ export type RunConversationOptions = ConversationModelRequest & {
 };
 /** Transient admitted recipe; never persisted or accepted as a public request. */
 export type ResolvedConversationOptions = Omit<RunConversationOptions, 'model' | 'applicationConversation'> & {
+    projectDirectory: import('../shared/project-directory.js').ProjectDirectory | undefined;
     model: PiModelSelection;
     modelMode: ConversationModelMode;
+    /** Ordered original requests rechecked by assertModelCurrent at reservation. */
+    pendingInputIds: readonly string[];
     assertModelCurrent(): void;
-    supersedeWait?(inputId: string, newRunId: string): void;
+    assertPublicationCurrent?(): void;
+    /** A fresh owner input replaces the wait. A verified result continues it. */
+    supersedeWait?(inputId: string, newRunId: string): { replaced: NativeIdentity } | { delivered: string } | { goalWaitDigest: string } | undefined;
 };
 export interface ConversationTurnResult {
     /** Recorded by the host at its actual request-admission ceiling; no successful-call count. */

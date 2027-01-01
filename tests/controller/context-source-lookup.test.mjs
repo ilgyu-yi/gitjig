@@ -6,9 +6,11 @@ import { openController } from '../../dist/controller/index.js';
 import { coordination } from '../../dist/controller/coordination.js';
 import { admitContextWork, captureContextEffects } from '../../dist/controller/context-origin.js';
 import { validateContextAssignmentLaunch } from '../../dist/controller/context-coordination.js';
+import { retainAssignment } from './context-retained-fixture.mjs';
+import { temporaryDirectory } from '../helpers/temporary-directory.mjs';
 
 test('actual source incarnation lookup preserves distinct queued children and exact governed references', async t => {
-    const root = await fs.realpath(await fs.mkdtemp(path.resolve('.runtime-fixtures/context-source-lookup-'))), c = await openController({ installationHome: path.join(root, 'app') }), s = c.store;
+    const root = await temporaryDirectory('context-source-lookup'), c = await openController({ installationHome: path.join(root, 'app') }), s = c.store;
     let passed = false;
     t.after(async () => { await c.close(); if (passed) await fs.rm(root, { recursive: true, force: true }); else t.diagnostic('Retained failed source lookup world: ' + root); });
     for (const project of ['P', 'Q']) { const directory = path.join(root, project); await fs.mkdir(directory); await c.registerProject({ id: project, sourceRoot: directory }); }
@@ -58,33 +60,31 @@ test('actual source incarnation lookup preserves distinct queued children and ex
         const before = snapshot(), explicit = who.assign({ projectId: 'P', conversationId: child.conversationId, observedDirectionRevision: 0, instructions: 'Inspect this exact pending child', operation: 'change' });
         assert.equal(explicit.assignmentId, child.assignmentId); assert.deepEqual(snapshot(), before);
     }
-    const govern = (receipt, wid, actor) => {
-        insert(wid, receipt.conversationId, wid, null, { kind: 'governed-change', invocation: { assignmentId: receipt.assignmentId, actor } }); budgets(wid);
-        s.run('INSERT INTO change_state VALUES(?,?,NULL,NULL,NULL,NULL,?,?)', wid, 'PLAN_PENDING', 1, JSON.stringify({ pendingFindingCanary: 'UNRESOLVED_FIXTURE' }));
-        s.run('UPDATE conversation_assignments SET work=?,state=? WHERE id=?', wid, 'UNAVAILABLE', receipt.assignmentId);
-        write(receipt.conversationId, state(receipt.conversationId), wid);
-    };
-    govern(p1, 'G1', identity(A, 'W1'));
-    const targetOrigin = { ...state(B).contextOrigin, sourceEventId: 'target-event', continuation: { kind: 'governed', workId: 'G1' } };
-    write(p1.conversationId, { contextFamilyRoot: A, contextOrigin: targetOrigin }, 'G1');
+    const first = await retainAssignment(c, p1.assignmentId, identity(A, 'W1'), 'Original child');
+    const targetOrigin = { ...state(B).contextOrigin, sourceEventId: 'target-event', continuation: { kind: 'governed', workId: first } };
+    write(p1.conversationId, { contextFamilyRoot: A, contextOrigin: targetOrigin }, first);
     s.run('INSERT INTO sources VALUES(?,?,?,?)', targetOrigin.sourceEventId, p1.conversationId, JSON.stringify({ kind: 'UNEXECUTED_TARGET_FIXTURE', contextOrigin: targetOrigin }), 'Controlled target-only constraint');
     const targetOnly = root2.assign({ projectId: 'P', conversationId: p1.conversationId, observedDirectionRevision: 0, instructions: 'Unbound source obeys exact target', operation: 'change' });
-    assert.equal(targetOnly.workId, 'G1'); assert.equal(targetOnly.assignmentId, p1.assignmentId);
+    assert.equal(targetOnly.workId, first); assert.equal(targetOnly.assignmentId, p1.assignmentId);
     const mixed = b.assign({ projectId: 'P', conversationId: p1.conversationId, observedDirectionRevision: 1, instructions: 'Intersect ordinary incarnations and exact target', operation: 'change' });
-    assert.equal(mixed.workId, 'G1'); assert.equal(validateContextAssignmentLaunch(s, p1.assignmentId).work, 'G1');
+    assert.equal(mixed.workId, first); assert.equal(validateContextAssignmentLaunch(s, p1.assignmentId).work, first);
+    assert.equal(JSON.parse(s.one('SELECT data FROM change_state WHERE work=?', first).data).pendingFindingCanary, 'Original child');
     const bState = state(B), bWork = workData('B'), bEvent = s.one('SELECT origin FROM sources WHERE id=?', bState.contextOrigin.sourceEventId).origin;
-    const wrongKind = { ...bState.contextOrigin, continuation: { kind: 'ordinary-source', workId: 'G1' } };
+    const wrongKind = { ...bState.contextOrigin, continuation: { kind: 'ordinary-source', workId: first } };
     write(B, { ...bState, contextOrigin: wrongKind }, 'B'); s.run('UPDATE works SET data=? WHERE id=?', JSON.stringify({ ...bWork, contextOrigin: wrongKind }), 'B');
     s.run('UPDATE sources SET origin=? WHERE id=?', JSON.stringify({ kind: 'UNEXECUTED_CONTEXT_FIXTURE', contextOrigin: wrongKind }), wrongKind.sourceEventId);
-    assert.throws(() => b.assign({ projectId: 'P', instructions: 'Governed work is not an ordinary identity set', operation: 'change' }), /ordinary reference kind G1/);
+    assert.throws(() => b.assign({ projectId: 'P', instructions: 'Governed work is not an ordinary identity set', operation: 'change' }),
+        error => error.message.includes('ordinary reference kind ' + first));
     write(B, bState, 'B'); s.run('UPDATE works SET data=? WHERE id=?', JSON.stringify(bWork), 'B'); s.run('UPDATE sources SET origin=? WHERE id=?', bEvent, wrongKind.sourceEventId);
     // Governed -> ordinary effects ancestry is NOT ordinary task identity.
-    const governed = root2.assign({ projectId: 'P', instructions: 'Distinct original governed parent', operation: 'change' }); govern(governed, 'H', identity(A, 'W2')); bindFamily(governed.conversationId, 'H');
-    const BG = branch('BG', governed.conversationId, 'H', governed.conversationId, { kind: 'governed', workId: 'H' });
+    const governed = root2.assign({ projectId: 'P', instructions: 'Distinct original governed parent', operation: 'change' });
+    const parent = await retainAssignment(c, governed.assignmentId, identity(A, 'W2'), 'Original parent');
+    bindFamily(governed.conversationId, parent);
+    const BG = branch('BG', governed.conversationId, parent, governed.conversationId, { kind: 'governed', workId: parent });
     admit('H2', governed.conversationId); const h2 = controls(governed.conversationId, 'H2');
     const newChild = h2.assign({ projectId: 'P', instructions: 'Fresh ordinary supervisor child after governed predecessor', operation: 'change' });
     const exact = controls(BG, 'BG').assign({ projectId: 'P', instructions: 'Remain exact original H', operation: 'change' });
-    assert.equal(exact.assignmentId, governed.assignmentId); assert.equal(exact.workId, 'H'); assert.notEqual(exact.assignmentId, newChild.assignmentId);
+    assert.equal(exact.assignmentId, governed.assignmentId); assert.equal(exact.workId, parent); assert.notEqual(exact.assignmentId, newChild.assignmentId);
     const BH2 = branch('BH2', governed.conversationId, 'H2', governed.conversationId, { kind: 'ordinary-source', workId: 'H2' });
     assert.equal(controls(BH2, 'BH2').assign({ projectId: 'P', instructions: 'Ordinary H2 stops before governed H', operation: 'change' }).assignmentId, newChild.assignmentId);
     const w2Data = workData('W2'), { contextContinuation: removed, ...missing } = w2Data;
@@ -98,6 +98,6 @@ test('actual source incarnation lookup preserves distinct queued children and ex
     s.run('UPDATE works SET predecessor=NULL,data=? WHERE id=?', JSON.stringify(w1Data), 'W1'); s.run('DELETE FROM sources WHERE id=?', loop.sourceEventId);
     s.run('UPDATE works SET epoch=2 WHERE id=?', 'W1'); const beforeEpoch = snapshot();
     assert.throws(() => b2.assign({ projectId: 'Q', instructions: 'Changed family predecessor epoch remains unavailable', operation: 'change' }), /family source event\/epoch/); assert.deepEqual(snapshot(), beforeEpoch);
-    t.diagnostic('Real Store/admission/coordination/retained validator; controlled unstarted rows and callbacks, no live-host authority, review or model execution');
+    t.diagnostic('Actual governed capture and retained assignment lookup with controlled supervisors. No role or model executed.');
     passed = true;
 });

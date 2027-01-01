@@ -7,6 +7,13 @@ import { Worker } from 'node:worker_threads';
 import { CaptureProfile } from './types.js';
 import { operationalDefaults, maximumTimerMs, wholeNumber } from '../app/operational-limits.js';
 import { jsonSha256 } from '../shared/digest.js';
+import type { ProjectSourceIdentity } from '../shared/project-directory.js';
+export class CaptureTerminationUnconfirmed extends Error {
+    constructor() { super('UNKNOWN_CAPTURE: worker termination unconfirmed'); }
+}
+export class CaptureCancelled extends Error {
+    constructor() { super('capture cancelled'); }
+}
 export interface Manifest {
     digest: string;
     entries: number;
@@ -38,12 +45,12 @@ export function validateCaptureProfile(profile: CaptureProfile) {
             throw new Error(`invalid capture ${label}`);
     return result;
 }
-export function capture(source: string, target: string, profile: CaptureProfile, signal?: AbortSignal): {
+export function capture(source: string, target: string, profile: CaptureProfile, signal?: AbortSignal, directory?: ProjectSourceIdentity): {
     result: Promise<Manifest>;
     stop: () => Promise<number>;
 } {
     const { maxEntries, maxBytes, timeoutMs } = validateCaptureProfile(profile);
-    const worker = new Worker(new URL('./capture-worker.js', import.meta.url), { workerData: { source, target, maxEntries, maxBytes } });
+    const worker = new Worker(new URL('./capture-worker.js', import.meta.url), { workerData: { source, target, maxEntries, maxBytes, directory } });
     const stop = () => worker.terminate();
     const result = new Promise<Manifest>((resolve, reject) => {
         let payload: {
@@ -52,8 +59,8 @@ export function capture(source: string, target: string, profile: CaptureProfile,
             error?: string;
             unsupportedLink?: unknown;
         } | undefined, error: Error | undefined, exited = false, cleanupTimer: NodeJS.Timeout | undefined;
-        const deadline = setTimeout(() => abort('capture deadline'), timeoutMs);
-        const onAbort = () => abort('capture cancelled');
+        const deadline = setTimeout(() => abort(new Error('capture deadline')), timeoutMs);
+        const onAbort = () => abort(new CaptureCancelled());
         signal?.addEventListener('abort', onAbort, { once: true });
         function clean() {
             clearTimeout(deadline);
@@ -61,17 +68,17 @@ export function capture(source: string, target: string, profile: CaptureProfile,
                 clearTimeout(cleanupTimer);
             signal?.removeEventListener('abort', onAbort);
         }
-        function abort(message: string) {
+        function abort(reason: Error) {
             if (exited || error)
                 return;
-            error = new Error(message);
+            error = reason;
             void stop().catch(e => {
                 error = e;
             });
             cleanupTimer = setTimeout(() => {
                 if (!exited) {
                     clean();
-                    reject(new Error('UNKNOWN_CAPTURE: worker termination unconfirmed'));
+                    reject(new CaptureTerminationUnconfirmed());
                 }
             }, 2000);
         }

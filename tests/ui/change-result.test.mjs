@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {changeCaseValuesText,changeResultText} from '../../dist/ui/change-result.js';
+import {pendingDirectionAction,pendingDirectionReview} from '../../dist/controller/change-next-action.js';
 import {changeCommands, reviewChangeResult} from '../../dist/ui/change-commands.js';
 import {workCommands} from '../../dist/ui/work-commands.js';
 import {HostCommands} from '../../dist/ui/host-commands.js';
 import {uiText} from '../../dist/ui/i18n.js';
 import {workAllowanceText} from '../../dist/ui/work-allowance-presentation.js';
+import {workRecoveryGuidance} from '../../dist/ui/work-recovery-guidance.js';
 import {registryWorld, workLedger} from '../controller/change-registry-fixture.mjs';
 import {managedWorld} from './managed-change-fixture.mjs';
 
@@ -196,6 +198,39 @@ test('a read-only result host can compare earlier checks without offering execut
     canCompare=false;
     await reviewChangeResult(host,original.workId,'owner',()=>{});
     assert.equal(count,4);
+});
+
+for (const locale of ['en', 'ko']) test('the result presents a pending follow-up once and keeps separate evidence · ' + locale, () => {
+    const reason = pendingDirectionReview;
+    const advice = pendingDirectionAction('original-work');
+    const separate = 'A retained check needs additional review.';
+    const held = result({
+        state:'DELIVERED', recordedPhase:'REVIEW_READY', heldDirections:{entries:[],omitted:1},
+        blocked:[reason, separate], nextAction:advice,
+    });
+    const text = changeResultText(held, locale);
+    assert.equal(text.split(uiText(locale, 'result.followupPending')).length, 2);
+    assert.ok(text.includes(uiText(locale, 'result.nextAttention', {id:held.workId})));
+    assert.ok(!text.includes(reason));
+    assert.ok(!text.includes(advice));
+    assert.ok(text.includes(separate));
+    const specific = 'Restore the original evidence before retrying.';
+    assert.ok(changeResultText({...held, nextAction:specific}, locale).includes(specific));
+    const onlyReason = changeResultText({...held, blocked:[reason], nextAction:specific}, locale);
+    assert.equal(onlyReason.split(specific).length, 2);
+    assert.ok(onlyReason.indexOf(specific) < onlyReason.indexOf(uiText(locale, 'result.output')));
+    assert.ok(!onlyReason.includes(uiText(locale, 'result.blockers')));
+    assert.ok(!onlyReason.includes(uiText(locale, 'result.recordedNextAction', {action:specific})));
+    const budget = {limit:8,consumed:1,reserved:0};
+    const work = {state:'DELIVERED',governed:true,execution:budget,resolution:budget,heldDirectionCount:1,
+        recoveryHold:{kind:'blocked',blocker:reason}};
+    assert.deepEqual(workRecoveryGuidance(work,locale,undefined,false),
+        [uiText(locale,'workRecovery.heldDirections',{count:1})]);
+    const active=workRecoveryGuidance(work,locale,'execution',true);
+    assert.ok(active.includes(uiText(locale,'workRecovery.live')));
+    assert.ok(active.some(line=>line.includes(uiText(locale,'workRecovery.execution'))));
+    assert.ok(workRecoveryGuidance({...work,recoveryHold:{kind:'blocked',blocker:separate}},locale,undefined,false)
+        .some(line=>line.includes(separate)));
 });
 
 for(const [locale,scenario] of [['en','resume'],['ko','resume'],['en','live'],['en','allowance'],['en','archived'],['en','drift'],['en','development-unavailable']])
@@ -693,15 +728,19 @@ test('result discovery scopes to selected project, preserves exact selected work
     assert.equal(f.c.inspectConversation(cid).draft.text,'  Keep 한국어\nrequest  ');assert.deepEqual(workLedger(f.c),before);
 });
 
-test('linked original result opens directly and work result returns to original menu without dispatch',async t=>{
-    const f=await managedWorld(t),tasks=[];
+async function startOriginalChange(f) {
+    const tasks=[];
     const starter=new HostCommands(changeCommands({controller:f.c,isCurrent:()=>true,
         choose:async(_title,rows)=>rows.find(row=>row===uiText('en','change.startAccept')),
         show:async(_title,_text,primary)=>{await primary?.run();},
         controls:{models:f.models,input:async()=>undefined,draft:()=>'',notice(){},activateSource:async()=>assert.fail('Unexpected source switch'),launch:(_cid,task)=>tasks.push(task)}}));
     assert.equal(await starter.execute('/change start Preserve original identity',f.cid),'started');
     assert.equal(tasks.length,1);
-    const work=await tasks[0];
+    return tasks[0];
+}
+
+test('linked original result opens directly and work result returns to original menu without dispatch',async t=>{
+    const f=await managedWorld(t),work=await startOriginalChange(f);
     const before=workLedger(f.c),shown=[],h={controller:f.c,isCurrent:()=>true,locale:()=> 'ko',show:async(title,text)=>shown.push({title,text})};
     await new HostCommands(changeCommands({...h,choose:async()=>assert.fail('Linked result should open directly')})).execute('/result',f.cid);
     assert.equal(shown[0].title,'작업 결과');assert.ok(shown[0].text.includes('Preserve original identity'));
@@ -709,6 +748,58 @@ test('linked original result opens directly and work result returns to original 
     const registry=new HostCommands(workCommands({...h,choose:async(title,rows)=>{assert.ok(title.includes(work.workId));menus++;return menus===1?rows.find(row=>row==='결과 보기'):undefined;},input:async()=>assert.fail('No write form'),notice(){},activate:async()=>assert.fail('No navigation')}));
     assert.equal(await registry.execute('/work '+work.workId,f.cid),'cancelled');assert.equal(menus,2);assert.equal(shown.length,2);
     assert.equal(f.calls.length,1);assert.deepEqual(workLedger(f.c),before);f.pass();
+});
+
+for (const locale of ['en','ko']) test(locale+' pending owner instructions preserve the exact original across pages without resuming',async t=>{
+    const f=await managedWorld(t),{workId}=await startOriginalChange(f),{c,cid}=f;
+    const queue=text=>c.queueConversationInputWithContext({
+        conversationId:cid,expectedGeneration:c.inspectConversation(cid).generation,mode:'idle',text
+    });
+    const original='  Keep @file.txt unchanged.\nMention \u202ethe reason.  ';
+    const first=await queue(original);
+    for (let i=1;i<5;i++) await queue('Retain this correction '+i);
+    await queue('Newest instruction '+ 'z'.repeat(32000)+' END');
+    const result=c.inspectChangeResult(workId);
+    assert.equal(result.heldDirections.omitted,2);
+    assert.ok(!JSON.stringify(result).includes('Keep @file.txt'));
+    const before=workLedger(c),directions=c.inspectChangeResumeDirections(workId);
+    const label=locale==='ko'?'보류 중인 내 지시 읽기':'Read my pending instructions';
+    const pages=[];
+    let summaries=0,mutate=false;
+    const host={controller:c,isCurrent:()=>true,locale:()=>locale,controls:{},
+        execute:async()=>assert.fail('Reading must not dispatch'),
+        choose:async(_title,rows)=>{
+            assert.equal(rows[0],uiText(locale,'result.returnToResult'));
+            assert.ok(rows.includes(label),JSON.stringify(rows));
+            return label;
+        },
+        show:async(title,text,primary)=>{
+            if(title===uiText(locale,'result.title')) {
+                assert.ok(!text.includes('Keep @file.txt'));
+                if (++summaries===1) await primary.run();
+                return;
+            }
+            pages.push(text);
+            // This omitted source is outside the four compact rows. Its manifest still binds the original.
+            if(mutate)c.store.run('UPDATE sources SET raw=? WHERE id=?','Changed without a new receipt',first.sourceId);
+            await primary?.run();
+        }};
+    await reviewChangeResult(host,workId,cid,()=>{});
+    assert.equal(summaries,2);
+    assert.equal(pages.length,2);
+    const shown=pages.join('');
+    assert.ok(shown.includes(JSON.stringify(original).replace('\u202e','\\u202e')));
+    assert.ok(!shown.includes(uiText(locale,'result.instructionWithdrawn')));
+    assert.ok(!shown.includes('Owned source'));
+    assert.ok(shown.includes('Newest instruction ')&&shown.includes(' END'));
+    assert.equal(shown.match(/Retain this correction/g)?.length,4);
+    assert.deepEqual(workLedger(c),before);
+    assert.deepEqual(c.inspectChangeResumeDirections(workId),directions);
+    assert.equal(f.calls.length,1);
+    summaries=0;pages.length=0;mutate=true;
+    await assert.rejects(reviewChangeResult(host,workId,cid,()=>{}),{message:uiText(locale,'result.changed')});
+    assert.equal(pages.length,1);
+    f.pass();
 });
 
 test('work recovery opens the exact result actions and Back returns to the same menu without another work route',async t=>{

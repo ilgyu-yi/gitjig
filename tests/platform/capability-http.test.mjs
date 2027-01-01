@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createOwnedCapabilityFixture } from '../../dist/platform/github-capability.js';
+import { cancelAtResponseEnd } from './repository-configuration-fixture.mjs';
 
 const target={owner:'owner',repository:'repo',repositoryId:9,repositoryNodeId:'R9',visibility:'public'};
 const request=(action='create-issue',visibility='public')=>({expectedUserId:7,target:{...target,visibility},action});
@@ -23,6 +24,23 @@ async function fixture(options={}){
  return {origin,requests,reader:(token='fixture-strong')=>createOwnedCapabilityFixture({origin,token,limits:{requestTimeoutMs:500}}),async close(){for(const s of sockets)s.destroy();await new Promise(r=>server.close(r));}};
 }
 const noWrite=f=>assert.ok(f.requests.every(r=>r.method==='GET'));
+
+test('a deadline on the final repository response cannot establish a capability match',async t=>{
+ const f=await fixture();
+ try{
+  const deadline=new AbortController(),timeout=AbortSignal.timeout.bind(AbortSignal);
+  const limit=Number(process.env.GITJIG_HOSTED_OPERATION_MS??3600000);
+  t.mock.method(AbortSignal,'timeout',ms=>ms===limit?deadline.signal:timeout(ms));
+  cancelAtResponseEnd(t,deadline,req=>req.path==='/repos/owner/repo');
+  const result=await f.reader().observePublicationCapability(request());
+  assert.ok(deadline.signal.aborted);
+  assert.equal(result.state,'unknown');
+  assert.match(result.conditions.join(),/deadline exceeded/);
+  assert.doesNotMatch(JSON.stringify(result),/private owner reason/);
+  assert.deepEqual(f.requests.map(r=>r.path),['/user','/repos/owner/repo']);
+  noWrite(f);
+ }finally{await f.close();}
+});
 
 test('actual granted scopes on BOTH authenticated reads match only native operands; all actions remain disabled',async()=>{
  for(const visibility of ['public','private']){const f=await fixture({private:visibility==='private',userScopes:visibility==='private'?'repo':'public_repo',repoScopes:visibility==='private'?'repo':'public_repo'});try{const c=f.reader();for(const action of ['create-issue','create-draft-pr','create-comment']){const r=await c.observePublicationCapability(request(action,visibility));assert.equal(r.state,'matched',JSON.stringify(r));assert.equal(r.activation,'disabled');assert.equal(r.observedUserId,7);assert.equal(r.receipts.length,2);assert.ok(r.conditions.some(s=>s.includes('THIS action')));assert.ok(!JSON.stringify(r).includes('fixture-never-return-this-field'));}noWrite(f);}finally{await f.close();}}

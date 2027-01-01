@@ -7,6 +7,10 @@ export function boundLauncher(home: string, node = process.execPath, payload = f
         return join(home, 'gitjig');
 }
 
+export function unsafeShellOperand(value: string): boolean {
+    return /[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u.test(value);
+}
+
 export function quoteShellOperand(value: string): string {
     return "'" + value.replaceAll("'", "'\\''") + "'";
 }

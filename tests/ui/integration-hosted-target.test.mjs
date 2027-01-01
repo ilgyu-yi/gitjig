@@ -10,6 +10,23 @@ import {heldInitializer,assertGone} from './integration-initialization-fixture.m
 import {waitFile} from './integration-send-fixture.mjs';
 const readCommand=(f,choices,inputs=[],extra={})=>readRepositoryCommand(f,choices,inputs,{acceptReviewPages:true,...extra});
 
+test('terminal receiver verification uses its own session and preserves the original caller identity',async t=>{
+    const f=await hostedTargetWorld(t);
+    const {targetId}=await f.c.registerHostedIntegrationTarget(f.request,{signal:t.signal});
+    const h=readCommand(f,[...hostedAccept],[...hostedInputs(f),f.credential]);
+    await h.run();
+    await h.ui.close();
+    await f.c.registerHostedIntegrationTarget(f.request,{signal:t.signal});
+    const sessions=f.c.store.all(`SELECT json_extract(raw,'$.identity.credentialSessionId') AS id FROM sources
+        WHERE json_extract(origin,'$.kind') IN ('native-hosted-target-registration','native-hosted-target-observation')
+        AND json_extract(raw,'$.targetId')=? ORDER BY rowid`,targetId).map(row=>row.id);
+    assert.equal(sessions.length,3);
+    assert.ok(sessions.every(Boolean));
+    assert.notEqual(sessions[0],sessions[1]);
+    assert.equal(sessions[0],sessions[2]);
+    f.pass();
+});
+
 for(const configured of [true,false])test('reviewed GitHub receiver registration uses original native identity and creates no work/grant; configured='+configured,async t=>{
  const f=await hostedTargetWorld(t),before=domain(f.c),conversation=f.c.inspectConversation(f.conversation),receiver=await receiverSnapshot(f.native.receiver);if(!configured)delete f.c.options.effectsProfile;const defaults=structuredClone(f.c.options.effectsProfile);
  const h=readCommand(f,[...hostedAccept],[...hostedInputs(f),...configured?[]:[f.git],f.credential]);await h.run();await h.ui.close();

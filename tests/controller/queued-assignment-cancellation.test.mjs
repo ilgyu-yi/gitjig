@@ -19,6 +19,42 @@ test('actual native queued delegation can be withdrawn without canceling its par
     await f.finish(); f.pass();
 });
 
+test('review binds the complete producer even when its capture exceeds the review size', async t => {
+    const f = await queued(t), c = f.c;
+    const run = JSON.parse(f.assignment.data).source.runId;
+    const original = c.store.one('SELECT data FROM runs WHERE id=?', run).data;
+    const replace = text => c.store.run('UPDATE runs SET data=? WHERE id=?', text, run);
+    // Exercise both the review and original run bounds without creating thousands of files.
+    const withPayload = count => JSON.stringify({...JSON.parse(original), manifest: {
+        files: Array.from({length: count}, (_, i) => ({
+            path: 'src/file-' + i + '.ts', sha256: 'a'.repeat(64), size: 1, mode: 420, effectiveMode: 384,
+        })),
+    }});
+    try {
+        const medium = withPayload(4000);
+        assert.ok(Buffer.byteLength(medium) > 512 * 1024 && Buffer.byteLength(medium) < 1024 * 1024);
+        replace(medium);
+        const review = f.snapshot();
+        const large = withPayload(8500);
+        assert.ok(large.indexOf('file-8499.ts') > 1024 * 1024);
+        replace(large);
+        const changed = f.snapshot();
+        assert.notEqual(review.fingerprint, changed.fingerprint);
+        replace(large.replace('file-8499.ts', 'file-9999.ts'));
+        assert.throws(() => c.cancelQueuedAssignment({...f.input, expectedFingerprint: changed.fingerprint,
+            reason: 'A same-length producer change requires new review'}), /changed/);
+        assert.equal(c.store.one('SELECT state FROM conversation_inputs WHERE id=?', changed.inputId).state, 'QUEUED');
+        replace('{"initialInputId":"other",' + large.slice(1));
+        assert.throws(() => f.snapshot(), /unavailable|changed|bounds/);
+        replace(large);
+        const cancelled = await c.cancelQueuedAssignment({...f.input, expectedFingerprint: changed.fingerprint,
+            reason: 'Withdraw only the task bound to the reviewed producer'});
+        assert.deepEqual(cancelled.assignmentIds, [f.assignment.id]);
+        assert.equal(c.store.one('SELECT data FROM runs WHERE id=?', run).data, large);
+    } finally { replace(original); }
+    await f.finish(); f.pass();
+});
+
 test('withdrawing an unallocated child preserves the original unknown parent and its cleanup hold', async t => {
     const f = await queued(t), c = f.c;
     const deadline = Date.now() + 3000;

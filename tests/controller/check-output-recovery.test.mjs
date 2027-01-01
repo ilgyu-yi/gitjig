@@ -15,6 +15,7 @@ import {reviewChangeResult} from '../../dist/ui/change-commands.js';
 import {uiText} from '../../dist/ui/i18n.js';
 import {taskPresentation,managedChangeCompletionNotice} from '../../dist/ui/task-presentation.js';
 import {prepareGovernedResult} from '../../dist/controller/governed-result.js';
+import {ContainerScope} from '../../dist/execution/container-scope.js';
 import {changeCommandResult, changeReplanExitCode} from '../../dist/cli/change-result.js';
 const root=await temporaryDirectory('check-output-recovery'),shim=path.join(root,'scope.mjs');
 await fs.writeFile(shim,'export async function createScope(options){return globalThis.__checkOutputRecoveryScope(options)}');
@@ -27,6 +28,19 @@ globalThis.__checkOutputRecoveryScope=async options=>{
  const scope={workspaceRoot:options.workRoot,containerId:'controlled-'+randomUUID(),validatePath:safe,readFile:p=>fs.readFile(safe(p),'utf8'),access:(p,m)=>fs.access(safe(p),m),writeFile:(p,c)=>fs.writeFile(safe(p),c),mkdir:p=>fs.mkdir(safe(p),{recursive:true}),exec:()=>assert.fail('No host execution of producer code'),closed:false,
   async execute(command){assert.equal(command,'node check.cjs');const descriptor=JSON.parse(await fs.readFile(path.join(options.inputRoot,'verification-cases.json'),'utf8'));const marker=await fs.readFile(path.join(options.workRoot,'check.cjs'),'utf8');const actual=Number((await fs.readFile(path.join(options.workRoot,'consumer.cjs'),'utf8')).match(/exports=(\d+)/)[1]);const fixed=marker.includes('runtime-descriptor');if(!fixed){if(active.mode==='setup-error')throw Error('Controlled engine setup unavailable');if(['malformed','crash','timeout','aborted','output-limit'].includes(active.mode))return {exitCode:active.mode==='crash'?1:0,stdout:'',stderr:active.unavailableStderr??'Controlled unavailable report',...(['timeout','aborted','output-limit'].includes(active.mode)?{termination:active.mode}:{})};}const good=fixed||['roster','roster-renamed','roster-long','material','nonzero-extra','nonzero-incomplete'].includes(active.mode);const cases=descriptor.cases.map(c=>({id:c.id,inputDigest:good?c.inputDigest:createHash('sha256').update(c.declaration.input.literalUtf8).digest('hex'),observed:{kind:actual===Number(c.declaration.input.literalUtf8)?'return':'rejection',value:String(actual)}}));const assertions=[{id:'three',passed:active.mode!=='material'},...(!fixed&&['extra','roster','roster-renamed','roster-long','nonzero-extra'].includes(active.mode)?[{id:active.mode==='roster-long'?'case:'+ 'long'.repeat(32):active.mode==='roster-renamed'?'case:renamed':'case:extra',passed:true}]:[])];return {exitCode:active.mode==='nonzero-extra'||!fixed&&active.mode==='nonzero-incomplete'?17:0,stdout:JSON.stringify({version:1,assertions,...(!fixed&&active.mode==='assertion-only'?{}:{cases:!fixed&&active.mode==='nonzero-incomplete'?cases.slice(1):cases})}),stderr:''};},
   async close(){scope.closed=true;return{state:'removed'}}};
+ if(active.mode.startsWith('byte-'))scope.execute=async()=>{
+  const stream=active.mode==='byte-report'?'stdout':'stderr',binary=path.join(root,scope.containerId);
+  const descriptor=JSON.parse(await fs.readFile(path.join(options.inputRoot,'verification-cases.json'),'utf8'));
+  const cases=descriptor.cases.map(item=>({id:item.id,inputDigest:item.inputDigest,observed:item.declaration.expected}));
+  const report=JSON.stringify({version:1,assertions:[{id:'three',passed:true,actual:'�'}],cases});
+  const [left,right]=(stream==='stdout'?report:'diagnostic �').split('�');
+  const bytes=Buffer.concat([Buffer.from(left),active.bytes??Buffer.from([255]),Buffer.from(right)]);
+  const inspect=[{Id:'owned',Config:{Labels:{'gitjig.scope':'s','gitjig.work':'w','gitjig.run':'r'}}}];
+  await fs.writeFile(binary,'#!'+process.execPath+'\nif(process.argv.includes("inspect"))console.log('+JSON.stringify(JSON.stringify(inspect))+');'+
+    'else{process.'+stream+'.write(Buffer.from("'+bytes.toString('base64')+'","base64"));process.exitCode='+(stream==='stdout'?0:1)+'}',{mode:0o700});
+  const client=new ContainerScope({dockerBinary:binary,dockerContext:'fixture',workRoot:options.workRoot,workId:'w',runId:'r'},'owned','s',root+'/journal');
+  return client.execute('controlled',{cwd:'/work'});
+ };
  active.scopes.push(scope);if(!options.readOnlyWork)active.writable=scope.workspaceRoot;return scope;
 };
 const home=path.join(root,'home'),originalTemp=process.env.TMPDIR;process.env.TMPDIR=path.join(home,'artifacts');
@@ -39,6 +53,24 @@ async function world(t,mode='literal',unavailableStderr,allowance={executionLimi
  const inputs=[];const model=scripted(()=>({text:'unused'}),event=>{if(event.role==='repairer'&&event.turn===0){inputs.push(event.body.context);if(state.correctRepair&&event.body.context.checkOutputRecovery)writeFileSync(path.join(state.writable,'check.cjs'),'// controlled runtime-descriptor\n');}});
  const projectId='P-'+randomUUID();await c.registerProject({id:projectId,sourceRoot:source});const {workId}=await c.beginChange({projectId,request:'Consumer exports3',...allowance});const planned=await c.planChange({workId,model});assert.equal(planned.phase,'PLAN_READY',JSON.stringify(planned.blocked));await c.implementChange({workId,model});const failed=await c.checkChange({workId});assert.equal(failed.phase,['material','nonzero-extra'].includes(mode)?'REPAIR_REQUIRED':'BLOCKED',JSON.stringify(failed.blocked));const receipt=c.store.one('SELECT * FROM check_runs WHERE work=? ORDER BY rowid DESC LIMIT 1',workId);assert.equal(receipt.status,['material','nonzero-extra'].includes(mode)?'fail':'unavailable');return {c,model,workId,receipt,inputs,state};
 }
+test('invalid UTF-8 cannot pass a check even when replacement would produce a complete JSON report',async t=>{
+ const {c,workId,model,state,receipt}=await world(t,'byte-report');
+ const data=JSON.parse(receipt.data);
+ assert.match(data.parsed.issues.join(),/UTF-8/);
+ assert.equal(c.inspectChangeResult(workId).checks.entries[0].unavailableReason,'output-contract');
+ state.bytes=Buffer.from('�');
+ const repaired=await c.driveChange({workId,model,maximumSteps:1});
+ assert.equal(repaired.phase,'CANDIDATE_CAPTURED',JSON.stringify(repaired.blocked));
+ const checked=await c.checkChange({workId});
+ assert.equal(checked.checks.at(-1).status,'pass',JSON.stringify(checked.blocked));
+});
+for(const byte of [254,255])test('unparsed check recurrence distinguishes raw diagnostic bytes '+byte,async t=>{
+ const {c,workId,model,state}=await world(t,'byte-crash');
+ state.correctRepair=false;state.bytes=Buffer.from([byte]);
+ const outcome=await c.driveChange({workId,model});
+ assert.equal(outcome.checks.at(-1).status,'unavailable');
+ assert.equal(c.changeCore.inspectAssignmentOwnerAction(workId)?.kind??null,byte===255?'repeated-check-report':null);
+});
 test('owner result shows only a bounded safe excerpt of the original rejected check stderr', async t => {
     const diagnostic = "Error: Cannot find module '/work/check.cjs'";
     const {workId, receipt} = await world(t, 'crash',

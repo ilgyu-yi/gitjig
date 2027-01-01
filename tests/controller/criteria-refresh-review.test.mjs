@@ -4,7 +4,8 @@ import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-import { criteriaWorld } from './criteria-refresh-fixture.mjs';
+import { temporaryDirectory } from '../helpers/temporary-directory.mjs';
+import { copyCriteriaPayload, criteriaWorld } from './criteria-refresh-fixture.mjs';
 import {seedPlanningFailure} from './planning-failure-fixture.mjs';
 import {changeResultText} from '../../dist/ui/change-result.js';
 import {uiText} from '../../dist/ui/i18n.js';
@@ -13,6 +14,66 @@ function fullLedger(c) {
     return Object.fromEntries(c.store.all("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
         .map(({name}) => [name, c.store.all('SELECT * FROM "' + name.replaceAll('"', '""') + '" ORDER BY rowid')]));
 }
+
+test('a rule change during managed resume leaves pending owner authority untouched', async t => {
+    const f = await criteriaWorld(t, {dockerBinary: '/usr/bin/false', dockerContext: 'unused', image: 'sha256:' + '0'.repeat(64)});
+    const {c} = f, {conversationId} = c.createConversation({projectId: 'P'});
+    const target = () => ({conversationId, expectedGeneration: c.inspectConversation(conversationId).generation,
+        expectedModelRevision: c.getConversationModelChoice(conversationId).revision, model: {provider: 'unused', modelId: 'unused'}});
+    c.store.db.exec(`CREATE TEMP TRIGGER stop_activation BEFORE UPDATE OF data ON works
+        WHEN json_extract(new.data, '$.ownerRootActivation.state') = 'COMPLETE'
+        BEGIN SELECT raise(ABORT, 'injected activation failure'); END`);
+    await assert.rejects(c.startConversationChange({...target(), projectId: 'P', request: 'Keep the captured profile'}),
+        /injected activation failure/);
+    c.store.db.exec('DROP TRIGGER stop_activation');
+    const workId = c.inspectConversation(conversationId).workId;
+    assert.equal(c.inspectChange(workId).ownerActivation, 'pending');
+    await c.cancelWork({workId, expectedEpoch: c.inspectChange(workId).epoch});
+    const expectedEpoch = c.inspectChange(workId).epoch, original = fullLedger(c);
+    const resuming = c.resumeConversationChange({...target(), workId, expectedEpoch, resumeCancelled: true, maximumSteps: 1});
+    fsSync.appendFileSync(path.join(f.payload, 'PRINCIPLES.md'), '\nNew rules after owner review.\n');
+    const held = await resuming;
+    assert.equal(held.state, 'CANCELLED');
+    assert.equal(held.ownerActivation, 'pending');
+    assert.deepEqual(held, c.inspectChange(workId));
+    assert.deepEqual(fullLedger(c), original);
+    const activated = c.activateChangeOwner({workId, expectedEpoch, resumeCancelled: true});
+    assert.equal(activated.ownerActivation, 'complete');
+    assert.match(activated.blocked.join(), /workflow criteria changed/);
+    f.pass();
+});
+
+test('criteria edits and cleanup leave a read-only installation intact', async t => {
+    const root = await temporaryDirectory('criteria-readonly');
+    const source = path.join(root, 'source'), payload = path.join(root, 'payload');
+    const dist = path.join(root, 'compiled'), nested = path.join(dist, 'controller');
+    await fs.mkdir(source);
+    await fs.mkdir(nested, { recursive: true });
+    t.after(async () => {
+        await fs.chmod(dist, 0o700);
+        await fs.chmod(nested, 0o700);
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    await fs.symlink(dist, path.join(source, 'dist'), 'dir');
+    await fs.writeFile(path.join(nested, 'index.js'), 'export {};', { mode: 0o400 });
+    for (const name of ['package.json', 'MISSION.md', 'PRINCIPLES.md', 'DESIGN.md', 'CONTRACTS.md'])
+        await fs.writeFile(path.join(source, name), name, { mode: 0o400 });
+    for (const dir of [nested, dist]) await fs.chmod(dir, 0o500);
+
+    await copyCriteriaPayload(payload, source);
+    assert.equal(await fs.readFile(path.join(payload, 'dist/controller/index.js'), 'utf8'), 'export {};');
+    assert.equal((await fs.stat(path.join(payload, 'dist/controller'))).mode & 0o700, 0o700);
+    const design = path.join(payload, 'DESIGN.md');
+    assert.equal((await fs.stat(design)).mode & 0o777, 0o600);
+    await fs.appendFile(design, ' private edit');
+    await fs.rm(payload, { recursive: true });
+
+    for (const dir of [nested, dist]) assert.equal((await fs.stat(dir)).mode & 0o777, 0o500);
+    assert.equal(await fs.readFile(path.join(nested, 'index.js'), 'utf8'), 'export {};');
+    const original = path.join(source, 'DESIGN.md');
+    assert.equal((await fs.stat(original)).mode & 0o777, 0o400);
+    assert.equal(await fs.readFile(original, 'utf8'), 'DESIGN.md');
+});
 
 test('hash-only criteria reads detect changed contents with the same size and timestamps', async t => {
     const f = await criteriaWorld(t);
@@ -157,6 +218,109 @@ test('reviewed owner criteria refresh keeps original identity, candidate, histor
     assert.equal(event.raw, 'Owner reviews exact selected definitions'); assert.equal(JSON.parse(event.origin).fromContractsVersion, reviewed.fromContractsVersion);
     assert.equal(JSON.parse(c.store.one('SELECT data FROM works WHERE id=?', f.workId).data).request, JSON.parse(before.works[0].data).request);
     assert.equal(await fs.readFile(path.join(f.root, 'project/file.txt'), 'utf8'), 'Original owner bytes'); f.pass();
+});
+
+test('refresh after a failed first capture keeps the same work pending capture, including older planning selectors', async t => {
+    const f = await criteriaWorld(t), {c} = f, link = path.join(f.root, 'project', 'alias');
+    const model = {provider: 'unused-fixture', modelId: 'must-not-dispatch'};
+    await fs.symlink('file.txt', link);
+    const cases = [];
+    for (const legacy of [null, 'BASE_CAPTURED', 'BLOCKED']) {
+        // Even when JSON escaping doubles the stored size, the admitted request remains recoverable.
+        const request = legacy ? 'Keep the original owner request' : '"'.repeat(512 * 1024);
+        const failed = await c.beginChange({projectId: 'P', request});
+        assert.equal(failed.baseVersion, null);
+        assert.match(failed.blocked.join(), /unsupported capture entry/);
+        if (!legacy) {
+            const before = f.ledger();
+            await c.planChange({workId: failed.workId, model});
+            await c.checkChange({workId: failed.workId});
+            assert.equal(c.inspectChangeModelPrerequisites(failed.workId).stage, 'capture');
+            assert.deepEqual(f.ledger(), before);
+        }
+        cases.push({legacy, failed});
+    }
+    await f.change();
+    await fs.unlink(link);
+    for (const {legacy, failed} of cases) {
+        const {workId} = failed, reviewed = c.inspectChangeCriteriaRefresh(workId);
+        const refreshed = await c.refreshChangeCriteria({workId, expectedEpoch: failed.epoch,
+            expectedFingerprint: reviewed.fingerprint, reason: 'Use the reviewed rules when planning this request'});
+        assert.equal(refreshed.epoch, failed.epoch + 1);
+        assert.equal(refreshed.recordedPhase, 'BLOCKED');
+        assert.deepEqual(refreshed.blocked, failed.blocked);
+        assert.deepEqual(refreshed.execution, failed.execution);
+        const {data} = c.changeCore.row(workId);
+        assert.equal(data.criteriaRefresh.fromContractsVersion, reviewed.fromContractsVersion);
+        if (legacy) {
+            // Prior versions selected planning on refresh and then failed on the first resume.
+            c.store.run('UPDATE change_state SET phase=?,data=? WHERE work=?', legacy, JSON.stringify({
+                ...data, resumeStage: 'plan', nextAction: 'planChange', blocked: legacy === 'BLOCKED' ? ['Error: Base unavailable'] : []
+            }), workId);
+        }
+        const before = f.ledger(), view = c.inspectChange(workId);
+        assert.equal(view.recordedPhase, legacy ?? 'BLOCKED');
+        if (legacy) assert.deepEqual(view.recordedBlocked, legacy === 'BLOCKED' ? ['Error: Base unavailable'] : []);
+        assert.equal(view.phase, 'BLOCKED');
+        assert.match(view.nextAction, /resume.*capture/);
+        assert.equal(c.inspectChangeModelPrerequisites(workId).stage, 'capture');
+        assert.deepEqual(f.ledger(), before);
+        const captured = await c.driveChange({workId, model, maximumSteps: 1});
+        assert.equal(captured.phase, 'BASE_CAPTURED', captured.blocked.join());
+        assert.ok(captured.baseVersion);
+        assert.equal(captured.execution.consumed, 2);
+        assert.equal(captured.execution.reserved, 0);
+        assert.deepEqual(captured.resolution, failed.resolution);
+        assert.equal(captured.launches.length, 0);
+        assert.equal(c.inspectChangeModelPrerequisites(workId).stage, 'plan');
+        assert.deepEqual(c.changeCore.row(workId).data.criteriaRefresh, data.criteriaRefresh);
+    }
+    // Damage after a successful retry must never authorize taking new bytes.
+    const {workId} = cases[0].failed;
+    c.store.run('UPDATE change_state SET base=NULL WHERE work=?', workId);
+    const before = f.ledger();
+    assert.equal(c.inspectChangeModelPrerequisites(workId).stage, 'held');
+    const held = await c.driveChange({workId, model, maximumSteps: 1});
+    assert.match(held.blocked.join(), /capture history/);
+    await f.change('PRINCIPLES.md');
+    assert.equal(c.inspectChangeCriteriaRefresh(workId).eligible, false);
+    await assert.rejects(c.refreshChangeCriteria({workId, reason: 'Review another change'}), /capture history/);
+    assert.deepEqual(f.ledger(), before);
+    f.pass();
+});
+
+test('only settled direct owner cancellations qualify for review, including another upgrade before resume', async t => {
+    const f = await criteriaWorld(t), {c, workId} = f, s = c.store;
+    await c.cancelWork({workId});
+    await f.change();
+    const review = f.snapshot(), stop = review.cancellationSourceId;
+    assert.equal(review.eligible, true);
+    assert.ok(stop);
+    const rollback = Error('Discard isolated damage to the cancellation or authority');
+    const damage = [
+        () => s.run("UPDATE sources SET origin=json_set(origin,'$.uid',-1) WHERE id=?", stop),
+        () => s.run("UPDATE sources SET origin=json_set(origin,'$.requestedWork.toEpoch',99) WHERE id=?", stop),
+        () => s.run("UPDATE sources SET origin=json_set(origin,'$.kind','agent-governed-assignment') WHERE id=?", review.sourceId),
+        () => s.run("UPDATE works SET data=json_set(data,'$.ownerRootActivation.state','PENDING') WHERE id=?", workId),
+        () => s.run("UPDATE runs SET reservation='reserved' WHERE work=?", workId)
+    ];
+    for (const mutate of damage) assert.throws(() => s.tx(() => {
+        mutate();
+        const held = f.snapshot();
+        assert.equal(held.eligible, false);
+        assert.ok(held.holds.includes('work-state'));
+        throw rollback;
+    }), error => error === rollback);
+    const options = view => ({workId, expectedEpoch: view.epoch, expectedFingerprint: view.fingerprint, reason: 'Review only'});
+    const first = await c.refreshChangeCriteria(options(review));
+    await f.change('PRINCIPLES.md');
+    const latest = f.snapshot();
+    assert.equal(latest.cancellationSourceId, stop);
+    assert.equal(latest.eligible, true);
+    const second = await c.refreshChangeCriteria(options(latest));
+    assert.equal(second.state, 'CANCELLED');
+    assert.deepEqual(second.execution, first.execution);
+    f.pass();
 });
 
 test('snapshot distinguishes full-file provenance changes from selected rule text changes', async t => {

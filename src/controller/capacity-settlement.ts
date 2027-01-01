@@ -1,5 +1,12 @@
 import type { CapacityLease } from './interaction-types.js';
 
+/** A settled process does not establish that a retained request was never attempted. */
+const attemptFields = ['nativePromptAttempted', 'nativeInputObserved', 'modelDispatchAttempted',
+    'nativeManualAttempted', 'nativeUserBashAttempted', 'interruptedInputRetry'];
+export const hasNativeInputAttempt = (data: Record<string, unknown>) => attemptFields.some(key => Object.hasOwn(data, key) && data[key] !== false);
+export const nativeInputAttemptSql = (column: string) => `EXISTS (SELECT 1 FROM json_each(${column})
+    WHERE key IN (${attemptFields.map(key => `'${key}'`).join(',')}) AND type<>'false')`;
+
 /** A clean host receipt releases capacity only after its synchronous durable settlement commits. */
 export function settleWithCapacity<T>(lease: CapacityLease | undefined, cleanup: string, commit: () => T, producerSettled = true): T {
     let result: T;

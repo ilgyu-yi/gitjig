@@ -10,6 +10,293 @@ import {projectCommands} from '../../dist/ui/project-commands.js';
 import {reviewConversationInputs} from '../../dist/ui/input-commands.js';
 import {uiText} from '../../dist/ui/i18n.js';
 
+// Exercise the actual WAIT and admission transactions. Interpose only at
+// the asynchronous work that separates enqueue, reservation and native prompt.
+async function atWaitAdmission(f, reserved, act, drive = () => f.settle()) {
+    const {completed, capacity} = f.c.ordinary.h;
+    const host = reserved ? capacity : completed, key = reserved ? 'acquire' : 'beforeFresh', original = host[key];
+    const {store} = f.c;
+    let captured, failure;
+    host[key] = async function (...args) {
+        const result = await original.apply(this, args);
+        const receipt = JSON.parse(store.one('SELECT data FROM conversation_state WHERE conversation=?', f.parent).data).explicitContinuation;
+        if (!captured && receipt?.inputId) {
+            captured = store.one('SELECT * FROM conversation_inputs WHERE id=?', receipt.inputId);
+            try { await act(receipt); }
+            catch (error) { failure = error; }
+        }
+        return result;
+    };
+    try { await drive(); }
+    finally { host[key] = original; }
+    if (failure) throw failure;
+    assert.equal(captured?.state, reserved ? 'INITIAL_RESERVED' : 'QUEUED');
+    return captured;
+}
+
+for (const point of ['queued', 'reserved', 'completed work']) test('cancelling the selected dependency before prompt at ' + point,
+    {timeout: 20000}, async t => {
+        const completed = point === 'completed work', reserved = point === 'reserved';
+        const f = await failedWaitWorld(t, {goal: true, mixed: completed});
+        const {c, goal: {goalId}} = f, child = f.children[0];
+        const stopped = c.waitGoal(goalId);
+        const before = await atWaitAdmission(f, reserved, async receipt => {
+            assert.ok(receipt.waitHandles.includes(child.assignmentId));
+            if (completed) await c.cancelWork({workId: child.workId});
+            else await c.cancelAssignment({assignmentId: child.assignmentId, reason: 'Withdraw the selected task before delivery'});
+        });
+        const input = c.store.one('SELECT * FROM conversation_inputs WHERE id=?', before.id);
+        assert.equal(input.state, 'CANCELLED');
+        assert.equal(JSON.parse(input.data).cancelledWaitDependency, child.assignmentId);
+        assert.equal(input.source, before.source);
+        assert.equal(input.text, before.text);
+        assert.equal(c.store.one('SELECT state FROM conversation_assignments WHERE id=?', child.assignmentId).state,
+            completed ? 'COMPLETE' : 'CANCELLED');
+        assert.equal(c.inspectGoal(goalId).state, 'BLOCKED');
+        assert.equal((await stopped).startedAttempts, reserved ? 2 : 1);
+        assert.equal(f.continuations.length, 0);
+        f.pass();
+    });
+
+test('a cancelled sibling cannot replace the selected wait or disappear from completion evidence', {timeout: 20000}, async t => {
+    const f = await failedWaitWorld(t, {goal: true, mixed: true,
+        waitArguments: ({assignments}) => ({resultHandles: [assignments[1].assignmentId]})});
+    const {c, goal: {goalId}} = f;
+    const [selected] = JSON.parse(c.store.one('SELECT data FROM conversation_state WHERE conversation=?', f.parent).data).waitHandles;
+    const other = f.children.find(child => child.assignmentId !== selected);
+    await c.cancelAssignment({assignmentId: other.assignmentId, reason: 'Withdraw only the other task'});
+    assert.equal(c.inspectGoal(goalId).state, 'WAITING_DEPENDENCY');
+    await f.settle();
+    assert.equal((await c.waitGoal(goalId)).state, 'WAITING_INPUT');
+    assert.equal(f.continuations.length, 1);
+    assert.ok(f.continuations[0].includes(selected));
+    assert.ok(!f.continuations[0].includes(other.assignmentId));
+    const author = c.store.one('SELECT * FROM goal_attempts WHERE goal=? ORDER BY ordinal DESC LIMIT 1', goalId);
+    await assert.rejects(c.goals.evidence(author), /Required original goal assignment remains CANCELLED/);
+    const input = c.store.one('SELECT * FROM conversation_inputs WHERE id=?', author.input);
+    assert.equal(input.state, 'CONSUMED');
+    await c.cancelAssignment({assignmentId: selected, reason: 'Stop after delivery'});
+    assert.deepEqual(c.store.one('SELECT * FROM conversation_inputs WHERE id=?', author.input), input);
+    f.pass();
+});
+
+test('cancelling a replaced dependency leaves the new owner request intact', {timeout: 20000}, async t => {
+    const f = await failedWaitWorld(t, {goal: true});
+    const {c, parent} = f;
+    let owner;
+    const prior = await atWaitAdmission(f, false, async () => {
+        const next = await c.queueConversationInput({conversationId: parent, expectedGeneration: c.inspectConversation(parent).generation,
+            mode: 'idle', text: 'Review this correction before any more work.'});
+        owner = c.store.one('SELECT * FROM conversation_inputs WHERE id=?', next.inputId);
+        await c.cancelAssignment({assignmentId: f.children[0].assignmentId, reason: 'Owner changed direction'});
+    });
+    assert.equal(c.store.one('SELECT state FROM conversation_inputs WHERE id=?', prior.id).state, 'CONFLICTED');
+    assert.equal(owner.state, 'QUEUED');
+    assert.deepEqual(c.store.one('SELECT * FROM conversation_inputs WHERE id=?', owner.id), owner);
+    assert.equal(f.continuations.length, 0);
+    f.pass();
+});
+
+async function pauseReservedWait(f, drive) {
+    const {c, goal: {goalId}} = f;
+    let paused;
+    const input = await atWaitAdmission(f, true, () => {
+        // Pause joins this same producer. Let acquisition return before joining.
+        paused = c.pauseGoal({goalId, expectedRevision: c.inspectGoal(goalId).revision, reason: 'Pause before the next prompt'});
+    }, drive);
+    assert.equal((await paused).state, 'PAUSED');
+    const pending = c.store.one('SELECT * FROM conversation_inputs WHERE id=?', input.id);
+    assert.equal(pending.state, 'QUEUED');
+    const run = c.store.one('SELECT * FROM runs WHERE id=?', JSON.parse(pending.data).interruptedRun);
+    assert.equal(run.phase, 'SETTLED');
+    assert.equal(run.reservation, 'consumed');
+    assert.equal(JSON.parse(run.data).outcome, 'interrupted');
+    assert.equal(JSON.parse(run.data).nativePromptAttempted, undefined);
+    return {pending, run};
+}
+
+test('the handle limit does not truncate repeated interruptions of one result', {timeout: 60000}, async t => {
+    const pauses = 65;
+    const f = await failedWaitWorld(t, {goal: true, goalTurnLimit: pauses + 2});
+    const {c, goal: {goalId}, model} = f;
+    const start = () => c.startGoal({goalId, expectedRevision: c.inspectGoal(goalId).revision, model});
+    const resume = async () => { start(); await c.waitGoal(goalId); await c.ordinary.drain(); };
+    const {pending, run} = await pauseReservedWait(f);
+    for (let n = 1; n < pauses; n++)
+        assert.equal((await pauseReservedWait(f, resume)).pending.id, pending.id);
+    assert.equal(c.inspectGoal(goalId).startedAttempts, pauses + 1);
+    assert.equal(f.continuations.length, 0);
+    // Even the oldest delivery is still part of the authorization check.
+    c.store.run("UPDATE runs SET data=json_set(data,'$.nativeInputObserved',json('true')) WHERE id=?", run.id);
+    assert.throws(start, /continuation is no longer authorized/);
+    c.store.run('UPDATE runs SET data=? WHERE id=?', run.data, run.id);
+    await resume();
+    assert.equal(f.continuations.length, 1);
+    assert.equal(c.inspectGoal(goalId).startedAttempts, pauses + 2);
+    assert.equal(c.store.one('SELECT state FROM conversation_inputs WHERE id=?', pending.id).state, 'CONSUMED');
+    f.pass();
+});
+
+test('owner cancellation retires an interrupted pre-prompt delivery and keeps the charged attempt', {timeout: 20000}, async t => {
+    const f = await failedWaitWorld(t, {goal: true});
+    const {c, goal: {goalId}} = f;
+    const {pending, run} = await pauseReservedWait(f);
+    await c.cancelAssignment({assignmentId: f.children[0].assignmentId, reason: 'Do not resume the interrupted delivery'});
+    const retired = c.store.one('SELECT * FROM conversation_inputs WHERE id=?', pending.id);
+    assert.equal(retired.state, 'CANCELLED');
+    assert.equal(JSON.parse(retired.data).interruptedRun, run.id);
+    assert.deepEqual(c.store.one('SELECT * FROM runs WHERE id=?', run.id), run);
+    assert.equal(c.inspectGoal(goalId).state, 'PAUSED');
+    assert.equal(c.inspectGoal(goalId).startedAttempts, 2);
+    assert.equal(f.continuations.length, 0);
+    f.pass();
+});
+
+test('cancelling resolved work before enqueue stops the waiting goal without creating an input', {timeout: 20000}, async t => {
+    const f = await failedWaitWorld(t, {goal: true, automatic: false, mixed: true});
+    const {c, goal: {goalId}} = f;
+    await f.settle();
+    const child = f.children.find(item => c.store.one('SELECT state FROM conversation_assignments WHERE id=?', item.assignmentId).state === 'COMPLETE');
+    assert.equal(c.inspectGoal(goalId).state, 'WAITING_DEPENDENCY');
+    const stopped = c.waitGoal(goalId);
+    await c.cancelWork({workId: child.workId});
+    assert.equal(c.inspectGoal(goalId).state, 'BLOCKED');
+    assert.equal((await stopped).startedAttempts, 1);
+    assert.equal(c.explicitWaitContinuation(f.parent), null);
+    assert.equal(c.inspectConversation(f.parent).state, 'WAITING');
+    assert.equal(c.inspectConversationInputs(f.parent).length, 0);
+    assert.equal(f.continuations.length, 0);
+    f.pass();
+});
+
+test('withdrawing an unallocated sibling preserves both the current and the next author wait', {timeout: 20000}, async t => {
+    const firstLaunch = Promise.withResolvers();
+    let queued, selected, latest, step = 0;
+    const f = await failedWaitWorld(t, {goal: true,
+        beforeAssignment({c}) {
+            const host = c.ordinary.h, launch = host.launchChange.bind(host);
+            host.launchChange = (id, ...rest) => {
+                if (queued) return launch(id, ...rest);
+                queued = id;
+                return firstLaunch.promise;
+            };
+        },
+        onOwnerPrompt(context) {
+            // Assign two, wait for the second, then assign and wait for a third.
+            const turn = step++;
+            if ([0, 1, 3].includes(turn)) return {tool: {name: 'conversation_assign', arguments: {
+                operation: 'change', projectId: 'P', instructions: 'Independent task ' + turn, resultDependency: true
+            }}};
+            if (turn === 4) {
+                const assigned = context.messages.findLast(message => message.role === 'toolResult' && message.toolName === 'conversation_assign');
+                latest = JSON.parse(assigned.content.find(part => part.type === 'text').text).assignmentId;
+                return {tool: {name: 'conversation_wait', arguments: {resultHandles: [latest]}}};
+            }
+        },
+        waitArguments({assignments}) {
+            selected = assignments.at(-1).assignmentId;
+            return {resultHandles: [selected]};
+        }
+    });
+    const {c, goal: {goalId}} = f;
+    try {
+        assert.notEqual(queued, selected);
+        const request = {conversationId: f.parent, expectedGeneration: c.inspectConversation(f.parent).generation, assignmentId: queued};
+        const review = c.inspectQueuedAssignmentCancellation(request);
+        await c.cancelQueuedAssignment({...request, expectedFingerprint: review.fingerprint, reason: 'Cancel only the unsent sibling'});
+        assert.equal(c.inspectGoal(goalId).state, 'WAITING_DEPENDENCY');
+    } finally { firstLaunch.resolve({}); }
+    await f.settle();
+    assert.equal(c.inspectGoal(goalId).state, 'WAITING_INPUT');
+    assert.equal(c.inspectGoal(goalId).startedAttempts, 3);
+    assert.notEqual(latest, selected);
+    assert.equal(f.continuations.length, 1);
+    assert.ok(f.continuations[0].includes(latest));
+    assert.equal(c.store.one('SELECT work FROM conversation_assignments WHERE id=?', queued).work, null);
+    f.pass();
+});
+
+test('a paused delivery needs its original model, source, audience and proof of non-delivery before retry', {timeout: 20000}, async t => {
+    const f = await failedWaitWorld(t, {goal: true});
+    const {goal: {goalId}, model} = f;
+    const {pending, run} = await pauseReservedWait(f);
+    const original = f.c.inspectGoal(goalId);
+    const resume = (controller, selected = model) => controller.startGoal({
+        goalId, expectedRevision: controller.inspectGoal(goalId).revision, model: selected
+    });
+    assert.throws(() => resume(f.c, {...model, definition: {...model.definition, baseUrl: 'http://changed.invalid'}}), /exact original profile/);
+    const {store} = f.c;
+    const prior = JSON.parse(run.data);
+    for (const change of [{nativePromptAttempted: true}, {nativeInputObserved: true}, {modelDispatchAttempted: null},
+        {cleanup: 'unknown'}, {waitDeliveryDigest: undefined}, {modelIdentity: undefined}]) {
+        store.run('UPDATE runs SET data=? WHERE id=?', JSON.stringify({...prior, ...change}), run.id);
+        try {
+            assert.throws(() => resume(f.c), change.cleanup ? /native cleanup remains unavailable/ : /continuation is no longer authorized/,
+                Object.keys(change)[0]);
+        }
+        finally { store.run('UPDATE runs SET data=? WHERE id=?', run.data, run.id); }
+    }
+    const observation = randomUUID();
+    store.run('INSERT INTO observations VALUES(?,?,?)', observation, run.id, JSON.stringify({type: 'native-user-boundary', initialInputId: pending.id}));
+    assert.throws(() => resume(f.c), /continuation is no longer authorized/);
+    store.run('DELETE FROM observations WHERE id=?', observation);
+    assert.deepEqual(f.c.inspectGoal(goalId), original);
+    assert.deepEqual(store.one('SELECT * FROM conversation_inputs WHERE id=?', pending.id), pending);
+    await f.c.close();
+
+    const open = projectIds => openController({installationHome: f.home, interactionDelegation: {projectIds, maxAssignments: 8}});
+    const denied = await open([]);
+    try {
+        resume(denied);
+        const held = await denied.waitGoal(goalId);
+        assert.equal(held.state, 'BLOCKED');
+        assert.equal(held.startedAttempts, 2);
+        assert.equal(f.continuations.length, 0);
+        assert.deepEqual(denied.store.one('SELECT * FROM conversation_inputs WHERE id=?', pending.id), pending);
+    } finally { await denied.close(); }
+    const c = await open(['P']);
+    try {
+        resume(c);
+        const result = await c.waitGoal(goalId);
+        assert.equal(result.state, 'WAITING_INPUT', result.reason);
+        assert.equal(result.startedAttempts, 3);
+        assert.equal(f.continuations.length, 1);
+        assert.deepEqual(c.store.one('SELECT * FROM runs WHERE id=?', run.id), run);
+        assert.equal(c.store.one('SELECT state FROM conversation_inputs WHERE id=?', pending.id).state, 'CONSUMED');
+        assert.equal(c.store.one('SELECT count(*) AS n FROM goal_attempts WHERE goal=? AND input=?', goalId, pending.id).n, 2);
+        f.pass();
+    } finally { await c.close(); }
+});
+
+test('an owner correction during reservation survives a pause and becomes the sole resumable request', {timeout: 20000}, async t => {
+    const text = 'Hold the earlier result and inspect my correction.';
+    let received = 0, fresh, paused;
+    const f = await failedWaitWorld(t, {goal: true, onOwnerPrompt(_context, message) {
+        if (!message.includes(text)) return;
+        if (++received === 1) return {tool: {name: 'goal_progress', arguments: {
+            disposition: 'need-owner', plan: 'Apply the correction', nextAction: 'Await owner review', reason: 'Correction received', resultIds: []
+        }}};
+        return {text: 'Waiting for review.'};
+    }});
+    const {c, parent, goal: {goalId}} = f;
+    const earlier = await atWaitAdmission(f, true, async () => {
+        fresh = await c.queueConversationInput({conversationId: parent, expectedGeneration: c.inspectConversation(parent).generation, text, mode: 'idle'});
+        paused = c.pauseGoal({goalId, expectedRevision: c.inspectGoal(goalId).revision, reason: 'Review my correction first'});
+    });
+    const stop = await paused;
+    assert.equal(stop.state, 'PAUSED');
+    assert.deepEqual(c.inspectConversationInputs(parent).map(row => row.inputId), [fresh.inputId]);
+    assert.equal(c.store.one('SELECT state FROM conversation_inputs WHERE id=?', earlier.id).state, 'CONFLICTED');
+    c.startGoal({goalId, expectedRevision: stop.revision, reconcileInputId: fresh.inputId, model: f.model});
+    const result = await c.waitGoal(goalId);
+    assert.equal(result.state, 'WAITING_INPUT', result.reason);
+    assert.equal(result.startedAttempts, 3);
+    assert.equal(c.store.one('SELECT state FROM conversation_inputs WHERE id=?', fresh.inputId).state, 'CONSUMED');
+    assert.equal(received, 2);
+    assert.equal(f.continuations.length, 0);
+    f.pass();
+});
+
 test('the original queued WAIT result can be delivered from retained-input recovery once', {timeout: 20000}, async t => {
     const f = await failedWaitWorld(t);
     const completed = f.c.ordinary.h.completed;

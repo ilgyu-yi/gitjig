@@ -148,6 +148,7 @@ test('root project transitions retain ordinary history without inventing a manag
         managedWork = work.workId;
         assert.equal(row.predecessor, original); assert.equal(row.lineage, original);
         assert.equal(c.conversationChange(cid).workId, work.workId);
+        assert.equal(c.inspectConversation(cid).label, 'An ordinary original with retained history');
         assert.equal(c.store.one('SELECT consumed FROM budgets WHERE lineage=? AND kind=?', original, 'execution').consumed, 2);
         assert.equal(JSON.parse(row.data).ownerRootActivation, undefined);
         assert.equal(driven.workId, work.workId);

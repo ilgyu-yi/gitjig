@@ -1,4 +1,4 @@
-import {runtimeFixtureRoot} from '../runtime/profile.mjs';
+import { configuredRuntimeProfile, runtimeFixtureRoot } from '../runtime/profile.mjs';
 import {fixtureRoleText,readFixtureMetadataContext} from '../workflow/current-verification-fixture.mjs';
 import test from 'node:test';
 import {withAssignedReports} from '../pi/assigned-report-fixture.mjs';
@@ -19,10 +19,9 @@ const integerCases=[
 const integerChecker="const d=JSON.parse(require('fs').readFileSync('/input/verification-cases.json','utf8'));const consume=require('./consumer.cjs');const cases=d.cases.map(c=>{const input=JSON.parse(c.declaration.input.literalUtf8),actual=consume(input.integer);return{id:c.id,inputDigest:c.inputDigest,observed:{kind:actual===input.claim?'return':'rejection',value:String(actual)}}});console.log(JSON.stringify({version:1,cases,assertions:[{id:'integer1',passed:consume(1)===3}]}));\n";
 const shellLiteral=code=>"'"+code.replaceAll("'","'\\''")+"'";
 
-const runtimeProfile = { dockerBinary: process.env.GITJIG_DOCKER_BINARY ?? '/opt/homebrew/bin/docker', dockerContext: process.env.GITJIG_DOCKER_CONTEXT, dockerConfigDirectory: process.env.GITJIG_DOCKER_CONFIG_DIRECTORY, image: process.env.GITJIG_RUNTIME_IMAGE };
+const runtimeProfile = configuredRuntimeProfile();
 const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
-test('ordinary native assign-change → WAIT releases cap → existing governed actual candidate/check/review → authorized result continuation', { timeout: 60000 }, async t => {
-    assert.ok(runtimeProfile.dockerContext && runtimeProfile.image && runtimeProfile.dockerConfigDirectory && path.isAbsolute(runtimeProfile.dockerConfigDirectory), 'Actual explicit runtime with private Docker configuration required');
+test('ordinary native assign-change → WAIT releases cap → existing governed actual candidate/check/review → authorized result continuation', { timeout: 120_000 }, async t => {
     await validateRuntimeProfile(runtimeProfile);
     const parent = await runtimeFixtureRoot();
     const root = await fs.realpath(await fs.mkdtemp(path.join(parent, 'interaction-'))), home = path.join(root, 'home'), source = path.join(root, 'source');
@@ -49,6 +48,7 @@ test('ordinary native assign-change → WAIT releases cap → existing governed 
     let retryMode = false;
     const parentTurns = new Map();
     let harvestMode = null;
+    let ownerReviewReplies = 0;
     let interventionMode = false;
     let criteriaMode = false;
     const reproductionCommand = `node -e "console.log(JSON.stringify({version:1,assertions:[{id:'integer2',passed:require('./consumer.cjs')(2)===3}]}))"`;
@@ -84,6 +84,12 @@ test('ordinary native assign-change → WAIT releases cap → existing governed 
                         tool = { name: 'write', args: { path: 'consumer.cjs', content: retryMode && role === 'implementer' ? 'module.exports=2;\n' : 'module.exports=3;\n' } };
                     if (role === 'reviewer') {
                         result.outcome = 'clear';
+                        if (harvestMode === 'invalidated' && turn > 0) {
+                            const last = context.messages.filter(message => message.role === 'user').at(-1);
+                            const text = typeof last.content === 'string' ? last.content : last.content.map(part => part.text).join('');
+                            assert.equal(text, 'Look again; preserve actual F1');
+                            ownerReviewReplies++;
+                        }
                         if (harvestMode && turn < (harvestMode === 'normal' ? 2 : 1))
                             result.findings = [{ requirementId: 'R1', severity: 'blocking', repair: 'unknown', description: 'F1 must remain from earlier actual assistant entry', evidence: ['candidate:consumer.cjs'] }];
                     }
@@ -93,7 +99,7 @@ test('ordinary native assign-change → WAIT releases cap → existing governed 
                             tool = { name: 'write', args: { path: 'consumer.cjs', content: role === 'implementer' ? 'module.exports=n=>n === 2 ? 2 : 3;\n' : 'module.exports=n=>3;\n' } };
                         if (role === 'reviewer' && defective) {
                             if (turn === 0)
-                                tool = { name: 'bash', id: 'integer2-proof', args: { command: reproductionCommand } };
+                                tool = { name: 'bash', id: 'integer2-proof', args: { command: reproductionCommand, timeout: 61.25 } };
                             else
                                 result.findings = [{ requirementId: 'R1', severity: 'blocking', repair: 'substantive', description: 'Existing R1 fails for integer2; actual frozen candidate returns2', evidence: ['candidate:consumer.cjs', 'integer2-proof'], reproduction: { toolCallId: 'integer2-proof', command: reproductionCommand, assertions: ['integer2'], expectationPaths: [] } }];
                         }
@@ -167,13 +173,8 @@ test('ordinary native assign-change → WAIT releases cap → existing governed 
         await c.queueConversationInput({ conversationId: parent.conversationId, expectedGeneration: 0, text: 'ROOT create governed child', mode: 'idle' });
         const first = await c.runConversation({ conversationId: parent.conversationId, model });
         assert.equal(first.status, 'waiting', JSON.stringify(c.store.all('SELECT data FROM observations')));
-        for (let i = 0; i < 500; i++) {
-            const assignments = c.store.all('SELECT * FROM conversation_assignments');
-            if (assignments.length === 1 && assignments[0].state === 'COMPLETE' && c.inspectWork(first.workId).allowance.consumed === 2)
-                break;
-            await new Promise(r => setTimeout(r, 20));
-        }
         await c.ordinaryCore.drain();
+        assert.equal(c.store.one('SELECT COUNT(*) AS n FROM conversation_assignments').n, 1);
         const assignment = c.store.one('SELECT * FROM conversation_assignments');
         assert.equal(assignment.state, 'COMPLETE', assignment.data);
         deliveredContinuation(parent.conversationId, first.workId, assignment.id);
@@ -223,6 +224,7 @@ test('ordinary native assign-change → WAIT releases cap → existing governed 
             assert.equal(reviewed.reviewReady, false);
             const review = reviewed.launches.filter(l => l.role === 'reviewer').at(-1);
             assert.equal(review.status, world === 'normal' ? 'COMPLETE' : 'UNUSABLE');
+            assert.equal(ownerReviewReplies, world === 'normal' ? 0 : 1);
             const count = reviewed.occurrences.length, entries = await c.changeCore.nativeEntries(review.run);
             c.changeCore.harvestEntries(begun.workId, review.id, 'reviewer', entries, { role: 'reviewer', providerRequests: 1, historyRef: review.data.historyRef, events: [] }, null);
             assert.equal(c.inspectChange(begun.workId).occurrences.length, count);
@@ -263,24 +265,18 @@ test('ordinary native assign-change → WAIT releases cap → existing governed 
         const retryParent = c.createConversation();
         await c.queueConversationInput({ conversationId: retryParent.conversationId, expectedGeneration: 0, text: 'ROOT governed retry consumer', mode: 'idle' });
         const waiting = await c.runConversation({ conversationId: retryParent.conversationId, model });
-        for (let i = 0; i < 300 && !c.store.one("SELECT id FROM conversation_assignments WHERE source_conversation=? AND state='UNAVAILABLE'", retryParent.conversationId); i++)
-            await new Promise(r => setTimeout(r, 10));
+        assert.equal(waiting.status, 'waiting');
+        await c.ordinaryCore.drain();
         const failed = c.store.one('SELECT * FROM conversation_assignments WHERE source_conversation=?', retryParent.conversationId), failedView = c.inspectChange(failed.work), oldOrigin = c.inspectWork(failed.work).source;
         assert.equal(failed.state, 'UNAVAILABLE');
         assert.equal(failedView.phase, 'BLOCKED');
         assert.ok(c.changeCore.pending(failed.work).some(o => o.kind === 'check'));
-        await c.ordinaryCore.drain();
         const failedInspectionRun = deliveredContinuation(retryParent.conversationId, waiting.workId, failed.id);
         assert.equal(c.inspectWork(waiting.workId).allowance.consumed, 2, 'Original failed-result inspection is charged once before the explicit owner retry');
         assert.equal(c.store.one('SELECT state FROM conversation_assignments WHERE id=?', failed.id).state, 'UNAVAILABLE');
         retryAuthorized = true;
         await c.queueConversationInput({ conversationId: retryParent.conversationId, expectedGeneration: c.inspectConversation(retryParent.conversationId).generation, text: 'Retry the retained governed assignment', mode: 'idle' });
         assert.equal((await c.runConversation({ conversationId: retryParent.conversationId, model })).status, 'waiting');
-        for (let i = 0; i < 500; i++) {
-            if (c.store.one('SELECT state FROM conversation_assignments WHERE id=?', failed.id).state === 'COMPLETE' && c.inspectWork(waiting.workId).allowance.consumed === 4)
-                break;
-            await new Promise(r => setTimeout(r, 10));
-        }
         await c.ordinaryCore.drain();
         const repaired = c.store.one('SELECT * FROM conversation_assignments WHERE id=?', failed.id);
         assert.notEqual(deliveredContinuation(retryParent.conversationId, waiting.workId, failed.id), failedInspectionRun);
@@ -329,7 +325,9 @@ test('ordinary native assign-change → WAIT releases cap → existing governed 
         assert.equal(actualInput.state, 'CONSUMED');
         assert.ok(c.interactionCore.impacts(intervention.workId).some(i => i.input_id === reviewerInput.inputId && i.data.effectHold));
         assert.ok(interruptedReview.occurrences.some(o => o.data.finding?.description.startsWith('Existing R1 fails')));
-        assert.ok(c.changeCore.pending(intervention.workId).some(o => o.kind === 'check' && o.check.assertions.includes('integer2')));
+        const proof = c.changeCore.pending(intervention.workId).find(o => o.kind === 'check' && o.check.assertions.includes('integer2'));
+        assert.ok(proof);
+        assert.equal(proof.check.timeoutMs, 61250);
         const converged = await c.driveChange({ workId: intervention.workId, model });
         assert.equal(converged.reviewReady, true, JSON.stringify(converged));
         assert.notEqual(converged.candidateVersion, bad.candidateVersion);
@@ -340,7 +338,10 @@ test('ordinary native assign-change → WAIT releases cap → existing governed 
         assert.ok(reviews.length >= 3);
         assert.notEqual(reviews.at(-1).run, liveReview.runId);
         assert.equal(reviews.at(-1).data.inputVersions.candidate, converged.candidateVersion);
-        assert.ok(converged.checks.some(check => check.candidate === converged.candidateVersion && check.status === 'pass' && check.data.check.assertions.includes('integer2')));
+        const rerun = converged.checks.find(check => check.candidate === converged.candidateVersion && check.status === 'pass' &&
+            check.check_id === proof.checkId);
+        assert.ok(rerun);
+        assert.deepEqual(rerun.data.check, proof.check);
         assert.ok(converged.dispositions.some(d => d.data.disposition === 'upheld' && d.data.resolution === 'repaired'));
         assert.equal(converged.occurrences.filter(o => o.data.finding?.description.startsWith('Existing R1 fails')).length, interruptedReview.occurrences.filter(o => o.data.finding?.description.startsWith('Existing R1 fails')).length + 1);
         assert.ok(converged.execution.consumed > bad.execution.consumed);

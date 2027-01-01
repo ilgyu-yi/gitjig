@@ -214,7 +214,12 @@ for (const remaining of ['empty','list','held work']) test('ordinary withdrawal 
             recoverConversationInput:request=>{
                 assert.deepEqual(request,{conversationId:'C',inputId:'first',expectedContext:'original-proof',action:'withdraw'});
                 withdrawn=true;
+                return first;
             },
+        },
+        inputWithdrawn:(target,receipt)=>{
+            assert.equal(target,'C');
+            assert.equal(receipt,first);
         },
         isCurrent:()=>true,
         choose:async(title,rows)=>{

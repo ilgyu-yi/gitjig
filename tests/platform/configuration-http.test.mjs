@@ -21,3 +21,14 @@ test('create preview assigns exact host correlation, custom native fields and pr
 test('owned understood groups preserve unselected native PR parameters; unknown semantics stay manual/no PUT plan',async()=>{for(const unsupported of [false,true]){const resource=owned();if(unsupported)resource.rules.push({type:'future_rule'});const f=await fixture({owned:resource});try{const d=profile();d.ruleset.pullRequest={approvingCount:2,dismissStale:true,lastPushApproval:true,codeOwner:false,threadResolution:true};const p=await f.reader().previewConfiguration(preview(d,{ownedRuleset:{id:41,nodeId:'RS41'}}));if(unsupported){assert.equal(p.steps.length,0);assert.ok(p.manual.length);}else{const parameters=p.steps[0].payload.rules.find(r=>r.type==='pull_request').parameters;assert.equal(parameters.required_approving_review_count,2);assert.deepEqual(parameters.allowed_merge_methods,['squash']);}assert.ok(f.requests.every(r=>r.method==='GET'));}finally{await f.close();}}});
 
 test('missing merge values/all-disabled, actual target replacement, later-page failure and global limits do not produce successful preview',async()=>{for(const options of [{repo:{allow_squash_merge:undefined}},{repo:{id:10}}]){const f=await fixture(options);try{await assert.rejects(f.reader().previewConfiguration(preview({version:'p1',mergeMethods:{merge:false}})));}finally{await f.close();}}const all=await fixture();try{await assert.rejects(all.reader().previewConfiguration(preview({version:'p1',mergeMethods:{merge:false,squash:false,rebase:false}})),/at least one/i);}finally{await all.close();}for(const[options,limits]of [[{pageError:true},{}],[{},{pages:1}],[{},{collectionBytes:1}]]){const f=await fixture(options);try{await assert.rejects(f.reader(limits).previewConfiguration(preview(profile())));}finally{await f.close();}}});
+
+test('configuration preview keeps cancellation private before any account request', async () => {
+ const f=await fixture();
+ try {
+  const controller=new AbortController();
+  controller.abort(Error('private detail'));
+  await assert.rejects(f.reader().previewConfiguration(preview({version:'p1',mergeMethods:{merge:false}}),controller.signal),
+   {message:'GitHub read cancelled'});
+  assert.equal(f.requests.length,0);
+ } finally {await f.close();}
+});

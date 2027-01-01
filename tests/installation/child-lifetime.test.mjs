@@ -9,6 +9,7 @@ import {once} from 'node:events';
 import {promisify} from 'node:util';
 import {runInstallationCommand,reconcileInstallationChildren} from '../../dist/installation/child.js';
 import {activateBundle,recoverActivation} from '../../dist/installation/activation.js';
+import {validateBundle} from '../../dist/installation/transaction.js';
 import {nodeProfile,requiredPayload} from '../../dist/installation/bundle.js';
 import {assetIdentity,inventoryTree} from '../../dist/installation/tree.js';
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
@@ -219,6 +220,112 @@ async function offlineBundleFixture(bundle, label) {
 
 const pinnedOfflinePlatform = process.platform === nodeProfile.platform && process.arch === nodeProfile.arch;
 
+test('bundle validation checks the pinned runtime against the measured file, even with a matching inventory', {
+    skip: !pinnedOfflinePlatform,
+}, async t => {
+    const root = await offlineFixtureRoot(t), bundle = path.join(root, 'bundle');
+    await offlineBundleFixture(bundle, 'runtime');
+    const bootstrap = path.join(bundle, 'bootstrap'), node = path.join(bootstrap, 'node');
+    const {readFile} = fs;
+    t.mock.method(fs, 'readFile', (file, ...args) => {
+        assert.notEqual(file, node, 'do not buffer the entire runtime after inventory');
+        return readFile(file, ...args);
+    });
+    const manifest = await validateBundle(bundle);
+    await fs.unlink(node);
+    await fs.writeFile(node, 'different runtime', {mode: 0o500});
+    manifest.bootstrap = await inventoryTree(bootstrap);
+    const file = path.join(bundle, 'bundle.json');
+    await fs.unlink(file);
+    await fs.writeFile(file, JSON.stringify(manifest), {mode: 0o400});
+    await assert.rejects(validateBundle(bundle), /Bundle Node identity differs/);
+});
+
+test('pinned bootstrap mismatch stops before launching installed code and distinguishes owned replacement from drift', {
+    skip: !pinnedOfflinePlatform,
+}, async t => {
+    const root = await offlineFixtureRoot(t), home = path.join(root, "owner's home"), bundle = path.join(root, "update's bundle");
+    const prior = path.join(root, 'original');
+    const {payloadId} = await offlineBundleFixture(prior, 'original');
+    await offlineBundleFixture(bundle, 'update');
+    const bytes = await fs.readFile(path.join(prior, 'bundle.json'));
+    const binding = {format:1, generation:1, previous:null, payloadId, manifestSha256:createHash('sha256').update(bytes).digest('hex')};
+    const marker = {format:'gitjig-controller-1', installation:{format:1, state:'active'}};
+    const bootstrap = path.join(home, 'bootstrap'), launcher = path.join(home, 'gitjig');
+    for (const leaf of ['versions', 'manifests']) await fs.mkdir(path.join(home, leaf), {recursive:true, mode:0o700});
+    await fs.cp(path.join(prior, 'payload'), path.join(home, 'versions', payloadId), {recursive:true});
+    await fs.cp(path.join(prior, 'bootstrap'), bootstrap, {recursive:true});
+    await fs.copyFile(path.join(bootstrap, 'launcher'), launcher);
+    await fs.writeFile(path.join(home, 'binding.json'), JSON.stringify(binding), {mode:0o600});
+    await fs.writeFile(path.join(home, 'controller.json'), JSON.stringify(marker), {mode:0o600});
+    await fs.writeFile(path.join(home, 'manifests', payloadId + '.json'), bytes, {mode:0o600});
+    const refuse = async candidate => {
+        let report;
+        await assert.rejects(execute(process.execPath, [installer.pathname, 'activate', '--home', home, '--bundle', candidate]), error => {
+            assert.equal(error.code, 2);
+            report = JSON.parse(error.stderr);
+            return true;
+        });
+        for (const entry of ['activation.json', 'activation-history', 'state/installation-children', 'state/controller.sqlite'])
+            await assert.rejects(fs.stat(path.join(home, entry)), {code:'ENOENT'});
+        assert.deepEqual(JSON.parse(await fs.readFile(path.join(home, 'binding.json'))), binding);
+        assert.deepEqual(JSON.parse(await fs.readFile(path.join(home, 'controller.json'))), marker);
+        return report;
+    };
+    const owned = await refuse(bundle);
+    const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+    const tool = quote(path.join(bundle, 'install'));
+    assert.match(owned.message, /pinned bootstrap differs/);
+    assert.ok(owned.recovery.includes(tool + ' remove --home ' + quote(home)));
+    assert.ok(owned.recovery.includes(tool + ' activate --bundle ' + quote(bundle) + ' --home ' + quote(home)));
+    assert.match(owned.recovery, /preserved/);
+    const alias = path.join(root, 'linked asset');
+    for (const asset of [path.join(bootstrap, 'tree.js'), path.join(home, 'versions', payloadId, requiredPayload[0])]) {
+        await fs.link(asset, alias);
+        assert.doesNotMatch((await refuse(bundle)).recovery, /remove --home/);
+        await fs.unlink(alias);
+    }
+    await fs.chmod(launcher, 0o600);
+    await fs.writeFile(launcher, 'local customization');
+    assert.doesNotMatch((await refuse(bundle)).recovery, /remove --home/);
+    await fs.writeFile(path.join(bootstrap, 'custom'), 'owner data', {mode:0o600});
+    for (const candidate of [bundle, prior]) {
+        const drift = await refuse(candidate);
+        assert.match(drift.recovery, /[Rr]etain/);
+        assert.doesNotMatch(drift.recovery, /remove --home/);
+    }
+    assert.equal(await fs.readFile(launcher, 'utf8'), 'local customization');
+    await fs.unlink(path.join(bootstrap, 'custom'));
+    await fs.unlink(launcher);
+    await fs.copyFile(path.join(bootstrap, 'launcher'), launcher);
+    const pending = path.join(home, 'activation.json'), rename = fs.rename;
+    await fs.rename(bootstrap, path.join(root, 'retired bootstrap'));
+    fs.rename = async (from, to) => {
+        if (to === bootstrap) throw Object.assign(Error('Interrupted bootstrap repair'), {code:'ENOSPC'});
+        await rename(from, to);
+    };
+    try {
+        await assert.rejects(activateBundle({installationHome:home, bundleRoot:prior}), {code:'ENOSPC'});
+        await assert.rejects(fs.stat(pending), {code:'ENOENT'});
+        await assert.rejects(fs.stat(bootstrap), {code:'ENOENT'});
+    } finally {
+        fs.rename = rename;
+    }
+    fs.rename = async (from, to) => {
+        await rename(from, to);
+        if (to === pending && JSON.parse(await fs.readFile(to)).phase === 'PREPARED')
+            await fs.chmod(path.join(bootstrap, 'tree.js'), 0o600);
+    };
+    try {
+        await assert.rejects(activateBundle({installationHome:home, bundleRoot:prior}), /Installed bootstrap changed during activation/);
+    } finally {
+        fs.rename = rename;
+    }
+    assert.equal(JSON.parse(await fs.readFile(pending)).phase, 'ROLLBACK');
+    await assert.rejects(recoverActivation(home), /bootstrap/i);
+    assert.deepEqual(await fs.readdir(path.join(home, 'state/installation-children')), []);
+});
+
 test('offline activation retains its staged payload when the source bundle path is replaced', {
     skip: !pinnedOfflinePlatform,
 }, async t => {
@@ -262,18 +369,19 @@ test('offline staging identifies the destination volume only after a clean stora
     const fault = path.join(root, 'storage-fault.mjs');
     await fs.writeFile(fault, `
         import fs from 'node:fs/promises';
+        import localFs from 'node:fs';
         const stagePrefix = process.env.GITJIG_TEST_STAGE_PREFIX;
-        const open = fs.open;
-        fs.open = async (file, ...args) => {
-            const handle = await open(file, ...args);
-            if (args[0] === 'wx' && String(file).startsWith(stagePrefix)) {
-                const write = handle.writeFile.bind(handle);
-                handle.writeFile = async data => {
-                    await write(data.subarray(0, 1));
-                    throw Object.assign(Error('ENOSPC: controlled stage write'), {code: 'ENOSPC', syscall: 'write'});
-                };
-            }
-            return handle;
+        const {openSync, writeSync} = localFs;
+        let staged;
+        localFs.openSync = (file, ...args) => {
+            const fd = openSync(file, ...args);
+            if (args[0] === 'wx' && String(file).startsWith(stagePrefix)) staged = fd;
+            return fd;
+        };
+        localFs.writeSync = (fd, data, ...args) => {
+            if (fd !== staged) return writeSync(fd, data, ...args);
+            writeSync(fd, data.subarray(0, 1));
+            throw Object.assign(Error('ENOSPC: controlled stage write'), {code: 'ENOSPC', syscall: 'write'});
         };
         const unlink = fs.unlink;
         fs.unlink = async (file, ...args) => {

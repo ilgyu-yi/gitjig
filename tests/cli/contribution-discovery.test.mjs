@@ -18,4 +18,23 @@ test('original CLI discovers/inspects retained resources with broken startup and
  const detail=await cli(['contributions','--resource',pr.resourceId]);assert.equal(detail.code,0,detail.stderr);assert.equal(JSON.parse(detail.stdout).nativeId,pr.nativeId);assert.equal(snapshot(file),before);assert.equal(f.calls,calls);
  const protectedBefore=snapshot(file,['summary_revisions','summary_members']),prepared=await cli(['summary','--resource',pr.resourceId]);assert.equal(prepared.code,0,prepared.stderr);const summary=JSON.parse(prepared.stdout);assert.equal(summary.complete,true);assert.equal(summary.publication,'not-prepared');assert.equal(snapshot(file,['summary_revisions','summary_members']),protectedBefore);const after=snapshot(file);const again=await cli(['summary','--resource',pr.resourceId]);assert.equal(JSON.parse(again.stdout).revisionId,summary.revisionId);assert.equal(snapshot(file),after);
  assert.equal((await cli(['summary','--resource',issue.resourceId])).code,2);assert.equal((await cli(['summary','--resource',pr.resourceId,'--revision','999'])).code,2);assert.equal(snapshot(file,['summary_revisions','summary_members']),protectedBefore);assert.equal(await fs.readFile(startup,'utf8'),'{broken-private-setup');assert.equal(f.calls,calls);
+ const damaged=new DatabaseSync(file);
+ try{damaged.prepare('DELETE FROM summary_members WHERE revision=?').run(summary.revisionId);}finally{damaged.close();}
+ const retained=snapshot(file),refused=await cli(['summary','--resource',pr.resourceId]);
+ assert.equal(refused.code,2);assert.match(refused.stderr,/inconsistent/);
+ assert.doesNotMatch(refused.stdout,/"complete":\s*true/);assert.equal(snapshot(file),retained);assert.equal(f.calls,calls);
+ const inconsistent = new DatabaseSync(file);
+ try {
+     inconsistent.prepare("UPDATE tracked_resources SET data=json_set(data,'$.input.number',2) WHERE id=?").run(pr.resourceId);
+ } finally { inconsistent.close(); }
+ const held = snapshot(file);
+ const invalid = await cli(['contributions','--resource',pr.resourceId]);
+ assert.equal(invalid.code,2);
+ assert.match(invalid.stderr,/registration/i);
+ assert.doesNotMatch(invalid.stdout,/nativeId|Preserve meaning/);
+ const inventory = JSON.parse((await cli(['resources'])).stdout).resources;
+ assert.equal(inventory.find(row=>row.resourceId===pr.resourceId).state,'UNAVAILABLE');
+ assert.equal(inventory.find(row=>row.resourceId===issue.resourceId).state,'RETAINED');
+ assert.equal(snapshot(file),held);
+ assert.equal(f.calls,calls);
 });

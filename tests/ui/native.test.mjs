@@ -73,6 +73,57 @@ test('native runtime language sections remain in model context without unsupport
   assert.equal(JSON.stringify(pi.session.messages),retained);
  }finally{pane.dispose();await pi.closeOwned();}
 });
+test('native history identifies verified task links separately from ordinary relationship changes', async () => {
+    const c = await openController({installationHome:path.join(root,'linked-home')}), pi = await native();
+    const parent = c.createConversation().conversationId, peer = c.createConversation().conversationId;
+    const pane = new NativePane(parent,screen,editors,undefined,
+        (details,content)=>c.inspectCoordinationNoticePresentation(parent,details,content));
+    try {
+        // Controlled launch record only. Link the role through the actual allocation path.
+        const s = c.store;
+        s.run('INSERT INTO sources VALUES(?,?,?,?)','source',parent,'{}','Original intent');
+        s.run('INSERT INTO works(id,source,lineage,state,epoch,generation,data) VALUES(?,?,?,?,?,?,?)',
+            'work','source','work','ACTIVE',1,1,JSON.stringify({kind:'governed-change',conversation:parent}));
+        s.run('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)','run','work',1,1,'SETTLED','not-read','consumed','{}');
+        s.run('INSERT INTO role_launches VALUES(?,?,?,?,?,?,?,?)','launch','work','run','implementer',1,'UNUSABLE','none','{}');
+        const role = c.interactionCore.allocateRole({workId:'work',runId:'run',launchId:'launch',role:'implementer'});
+        c.setConversationParent({childId:peer,parentId:parent,expectedRevision:0});
+        c.setConversationParent({childId:role.conversationId,parentId:peer,expectedRevision:1});
+        const original = c.inspectNotifications(parent), notices = c.inspectNotifications(parent,{presentRoles:true});
+        assert.deepEqual(notices.map(n=>n.linkedRole),['implementer',undefined,undefined]);
+        assert.equal(c.unreadNotificationCount(parent),3);
+        pane.attach(pi.session,pi.sessionManager);
+        for (const {id,state,unavailable,...notice} of original) {
+            await pi.session.sendCustomMessage({customType:coordinationNoticeType,
+                content:coordinationNoticeContent(id,notice),details:{noticeId:id,eventKey:notice.eventKey},display:true},{triggerTurn:false});
+        }
+        const history = JSON.stringify(pi.sessionManager.getBranch());
+        for (const locale of ['en','ko']) {
+            pane.setLocale(locale);
+            pane.refresh();
+            const lines = pane.body.render(120).map(line=>line.trimEnd());
+            const expected = notices.map((notice,index)=>uiText(locale,index ? 'notice.timelineParent' : 'notice.roleLinked',
+                {id:notice.id.slice(-6),role:uiText(locale,'model.roleName.implementer')}));
+            assert.deepEqual(lines,expected);
+        }
+        assert.deepEqual(c.inspectNotifications(parent),original);
+        assert.equal(JSON.stringify(pi.sessionManager.getBranch()),history);
+        const {noticePriority} = await import('../../dist/ui/notice-result.js');
+        const direction = writeNotice(s,parent,{kind:'owner-direction-changed',eventKey:'direction',conversationId:peer});
+        const result = writeNotice(s,parent,{kind:'result-ready',eventKey:'result',conversationId:peer,resultId:'result',assignmentId:null});
+        const choices = c.inspectNotifications(parent,{unreadOnly:true,presentRoles:true});
+        assert.deepEqual(choices.sort((a,b)=>noticePriority(a)-noticePriority(b)).map(row=>row.id),
+            [direction,result,original[1].id,original[2].id,original[0].id]);
+        s.run("UPDATE conversation_inputs SET data='{}' WHERE id=?",role.initialInputId);
+        assert.equal(c.inspectNotifications(parent,{presentRoles:true})[0].linkedRole,undefined);
+        pane.setHistory(pi.sessionManager);
+        assert.deepEqual(pane.body.render(120).map(line=>line.trimEnd()),
+            notices.map(notice=>uiText('ko','notice.timelineParent',{id:notice.id.slice(-6)})));
+        c.acknowledgeNotification({conversationId:parent,notificationId:original[1].id});
+        assert.equal(c.unreadNotificationCount(parent),4);
+        assert.equal(c.unreadNotificationCount(peer),1);
+    } finally { pane.dispose(); await pi.closeOwned(); await c.close(); }
+});
 test('native pane renders exact recipient notices compactly without changing history or acknowledgement', async () => {
  const c=await openController({installationHome:path.join(root,'notice-home')}),pi=await native();
  const cid=c.createConversation().conversationId,peer=c.createConversation().conversationId;
@@ -145,6 +196,26 @@ test('native long-history entry anchors survive width change and per-conversatio
   const restored=a.scrollAnchor();assert.equal(restored.entryId,anchor.entryId);assert.equal(restored.offset,anchor.offset);assert.equal(restored.followEnd,false);
   a.editor.handleInput('Protected draft');const cursor=a.editor.getCursor();screen.render(100);assert.equal(a.editor.getText(),'Protected draft');assert.deepEqual(a.editor.getCursor(),cursor);
  }finally{a.dispose();b.dispose();await pi.session.abort();pi.session.dispose();}
+});
+test('native dialog honors a long requested timeout without answering or losing cancellation', async t => {
+    const pi = await native(), editor = editors(screen);
+    const dialogs = new NativeDialogs(screen, editors.bindings, () => {});
+    try {
+        const context = dialogs.context(pi.session.extensionRunner.getUIContext(), editor, () => {}, () => () => {});
+        const timer = t.mock.method(globalThis, 'setTimeout');
+        for (const timeout of [800, 3600000, 2147483647]) {
+            const owner = new AbortController();
+            const pending = context.input('Owner answer', '', {signal:owner.signal, timeout});
+            assert.equal(timer.mock.calls.at(-1).arguments[1], timeout);
+            owner.abort();
+            assert.equal(await pending, undefined);
+            assert.deepEqual(dialogs.requestIds, []);
+        }
+    } finally {
+        dialogs.dispose();
+        await pi.session.abort();
+        pi.session.dispose();
+    }
 });
 test('native dialogs queue without answering, resolve from actual native component and cancel boundedly',async()=>{
  const pi=await native(),editor=editors(screen);let changes=0;const dialogs=new NativeDialogs(screen,editors.bindings,()=>changes++);

@@ -1,4 +1,5 @@
 import { chooseUiItem, type UiChoiceHost } from './choices.js';
+import { readSuggestedInput } from './product-input.js';
 import { translator, uiText, type UiLocale } from './i18n.js';
 import { parseUniqueJson } from '../workflow/json.js';
 import { editRuntimeFields } from './runtime-fields.js';
@@ -236,7 +237,7 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
                     else {
                         const view = await startup.inspect();
                         guard();
-                        const value = match?.[2] ?? await host.input('Future startup · version1 JSON · runtime and bridge are optional',
+                        const value = match?.[2] ?? await host.input('Future startup · version 1 JSON · runtime and bridge are optional',
                             JSON.stringify(view.saved ?? { version: 1 }));
                         guard();
                         if (value === undefined)
@@ -343,18 +344,34 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
             }
         },
         {
-            name: 'settings', descriptionId: 'command.description.settings', argumentHint: '[inspect|key [JSON value]]', run: async (argument, target) => {
+            name: 'settings', descriptionId: 'command.description.settings', argumentHint: '[inspect|limits|key [JSON value]]', run: async (argument, target) => {
                 const edit = preferenceEdit(target), inspected = edit.view;
                 const inspect = 'Inspect effective values and sources';
-                const reset = uiText(host.uiLocale?.(target) ?? 'en', 'reset.settingsEntry');
+                const locale = host.uiLocale?.(target) ?? 'en', t = translator(locale);
+                const limits = t('settings.limits'), reset = t('reset.settingsEntry');
                 const match = /^(\S+)(?:\s+([\s\S]+))?$/u.exec(argument);
                 const key = match?.[1] || await host.choose('Application preferences · values may be overridden by approved project preferences',
-                    [inspect, ...inspected.supportedPreferences, ...(host.reset ? [reset] : [])]);
+                    [inspect, limits, ...inspected.supportedPreferences, ...(host.reset ? [reset] : [])]);
                 edit.assertCurrent();
                 if (!key)
                     return 'cancelled';
                 if (key === reset && host.reset)
                     return host.reset(target);
+                if (key === 'limits' || key === limits) {
+                    if (match?.[2])
+                        throw Error(t('settings.limitsUsage'));
+                    const rows = Object.entries(inspected.operationalDefaults)
+                        .sort(([, a], [, b]) => Number(a.source === 'default') - Number(b.source === 'default'))
+                        .map(([name, setting]) => {
+                            const source = setting.source === 'default' ? t('settings.limitDefault') : setting.source;
+                            const value = setting.value ?? t('settings.limitInvalid');
+                            const range = t('settings.limitRange', { fallback: setting.default, min: setting.minimum, max: setting.maximum });
+                            return `${name} = ${value} · ${source}\n  ${range}`;
+                        });
+                    await host.show(limits, t('settings.limitsScope') + '\n\n' + rows.join('\n'));
+                    edit.assertCurrent();
+                    return 'completed';
+                }
                 if (key === 'inspect' || key === inspect) {
                     if (match?.[2])
                         throw Error('Use /settings inspect');
@@ -413,7 +430,7 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
                     value = choices[key]!.find(v => String(v) === selected);
                 }
                 else {
-                    const raw = await host.input(`${key} · application value · ${key === 'fullscreenWheelScrollLines'
+                    const raw = await readSuggestedInput(host, locale, `${key} · application value · ${key === 'fullscreenWheelScrollLines'
                         ? '1..100 or auto'
                         : key === 'editorPaddingX' ? 'whole number 0..3' : 'whole number 3..20'} · effective source ${inspected.sources[key] ?? 'product default'}`,
                         String(current));

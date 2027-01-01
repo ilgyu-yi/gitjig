@@ -5,7 +5,9 @@ import type { Store } from './store.js';
 import { inspectConversationResult } from './conversation-results.js';
 import { inspectAssignedWorkObligations } from './assigned-work-provenance.js';
 import { nativeInputRecoveryRequired, runResourceColumns, runResourcesSettled } from './completed-resources.js';
-import { interruptedGovernedAssignment } from './assignment-interruption.js';
+import {
+    interruptedAssignmentMarker, interruptedGovernedAssignment, interruptedRoleBeforeInput, protectionCorrection, reconcileInitialAssignment
+} from './assignment-interruption.js';
 import { unallocatedProducerSql } from './capacity-settlement.js';
 import { jsonSha256 } from '../shared/digest.js';
 import { coordinationBytes } from './coordination-limits.js';
@@ -121,17 +123,36 @@ export function reconcileCompletedAssignmentResults(store: Store, conversationId
  * Preserve historical publication/error and all work/dependency/evidence rows. */
 export function reconcileInterruptedGovernedAssignments(store: Store): string[] {
     const coordinators = new Set<string>();
+    // No launcher survives restart. A policy correction can also have been
+    // consumed before the first new producer. Preserve its actual delivery.
+    for (const row of store.all(`SELECT id,work,state,source_conversation FROM conversation_assignments
+        WHERE state IN ('QUEUED','RUNNING') AND work IS NOT NULL AND CASE WHEN json_valid(data) THEN
+            (state='QUEUED' AND json_type(data,'$.reentries[#-1].interruptedRunId')='text') OR json_type(data,'$.reentries[#-1].protectionCorrection')='text'
+            END ORDER BY rowid LIMIT 1024`)) {
+        const stopped = store.tx(() => {
+            if (protectionCorrection(store, row.id, row.work, row.state))
+                store.run(`UPDATE conversation_assignments SET state='UNAVAILABLE',
+                    data=json_set(data,'$.launchResultUnavailable',json('true')) WHERE id=? AND state=?`, row.id, row.state);
+            else if (row.state === 'QUEUED' && interruptedRoleBeforeInput(store, row.id, row.work, 'QUEUED'))
+                store.run("UPDATE conversation_assignments SET state='UNAVAILABLE' WHERE id=? AND state='QUEUED'", row.id);
+            else return false;
+            return true;
+        });
+        if (stopped) coordinators.add(row.source_conversation);
+    }
     for (const row of store.all("SELECT id FROM conversation_assignments WHERE state='RUNNING' ORDER BY rowid LIMIT 1025").slice(0, 1024)) {
         try {
-            const stopped = interruptedGovernedAssignment(store, row.id, 'RUNNING');
-            const recoveredInterruption = {
-                version: 1, runId: stopped.runId, inputId: stopped.inputId, epoch: stopped.work.epoch,
-                generation: stopped.work.generation, dispatch: stopped.dispatch, versions: stopped.versions
-            };
-            const next = JSON.stringify({ ...stopped.data, launchResultUnavailable: true, recoveredInterruption });
-            if (Buffer.byteLength(next) > 65536) continue;
-            store.run("UPDATE conversation_assignments SET state='UNAVAILABLE',data=? WHERE id=? AND state='RUNNING'", next, row.id);
-            coordinators.add(stopped.assignment.source_conversation);
+            const coordinator = store.tx(() => {
+                const initial = reconcileInitialAssignment(store, row.id);
+                if (initial) return initial;
+                const stopped = interruptedGovernedAssignment(store, row.id, 'RUNNING');
+                const recoveredInterruption = interruptedAssignmentMarker(stopped);
+                const next = JSON.stringify({ ...stopped.data, launchResultUnavailable: true, recoveredInterruption });
+                if (Buffer.byteLength(next) > 65536) return;
+                store.run("UPDATE conversation_assignments SET state='UNAVAILABLE',data=? WHERE id=? AND state='RUNNING'", next, row.id);
+                return stopped.assignment.source_conversation;
+            });
+            if (coordinator) coordinators.add(coordinator);
         } catch { /* Unproven, active, unknown or superseded producers keep their hold. */ }
     }
     return [...coordinators];

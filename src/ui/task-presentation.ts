@@ -14,6 +14,18 @@ import type { RecordedDelegatedResults } from '../controller/conversation-result
 import { delegatedWaitStatus, matchingDirectStoppedWait } from './recorded-delegated-result.js';
 import { sameJson } from '../shared/values.js';
 
+/** Display only. The actual conversation cursor still owns ordinary input and waits. */
+export type ManagedResume = Pick<ConversationView, 'conversationId' | 'workId' | 'projectId' | 'generation' | 'directionRevision'> & {
+    changeId: string;
+};
+
+export function resumedWork(view: ConversationView, resume?: ManagedResume) {
+    return resume && resume.conversationId === view.conversationId && resume.workId === view.workId &&
+        resume.projectId === view.projectId && resume.generation === view.generation && resume.directionRevision === view.directionRevision &&
+        view.state === 'IDLE' && !view.role && !view.inputNeeded && !view.archived && !view.deleted
+        ? resume.changeId : undefined;
+}
+
 interface TaskPresentationInput {
     view: ConversationView;
     roster: readonly ConversationView[];
@@ -25,7 +37,7 @@ interface TaskPresentationInput {
     waitActivities?: readonly NonNullable<ReturnType<Controller['inspectChangeActivity']>>[];
     activeChildWorks?: ReadonlySet<string>;
     managedPending?: boolean;
-    standaloneManagedWork?: string | undefined;
+    resume?: ManagedResume | undefined;
     managedPreparation?: ReturnType<Controller['inspectConversationChangePreparation']>;
     showResultShortcut?: boolean;
     navigatorRequestLabel?: string | undefined;
@@ -34,7 +46,7 @@ interface TaskPresentationInput {
     recordedDelegatedResults?: RecordedDelegatedResults | undefined;
     roleNative?: ((conversationId: string) => Pick<NativeRegistration, 'identity' | 'providerActivity'> | null) | undefined;
 }
-interface TaskPresentation {
+export interface TaskPresentation {
     resourceLabel: string;
     preparationStatus?: string;
     /** Context for an idle composer only; never execution eligibility. */
@@ -52,9 +64,9 @@ interface TaskPresentation {
 }
 export const isActiveTaskConversation = (view: ConversationView) => ['QUEUED', 'RUNNING', 'SETTLING'].includes(view.state);
 /** Corroborated activity below current accepted waits. Display only; never source, navigation or execution authority. */
-export function activeOrdinaryWaitBranches(wait: ConversationWait | undefined, roster: readonly ConversationView[],
+export function activeOrdinaryWaitBranches(wait: ConversationWait | undefined, views: ReadonlyMap<string, ConversationView>,
     readWait: (conversationId: string) => ConversationWait | undefined, liveWork: (workId: string) => boolean): ReadonlySet<string> {
-    const active = new Set<string>(), views = new Map(roster.map(view => [view.conversationId, view]));
+    const active = new Set<string>();
     if (!wait || wait.omitted || wait.settlementUnconfirmed) return active;
     let remaining = 24;
     const inspect = (target: ConversationWait['targets'][number], path: ReadonlySet<string>, depth: number, projectId: string | null): boolean => {
@@ -118,15 +130,17 @@ function changeLabel(activity: NonNullable<TaskPresentationInput['changeActivity
     return uiText(locale, 'task.change.recorded');
 }
 function goalLabel(goal: GoalSummary, locale: UiLocale): string {
+    if (goal.state === 'BUDGET_EXHAUSTED' && goal.startedAttempts < goal.turnLimit)
+        return uiText(locale, 'task.goal.turnsAdded');
     return uiText(locale, `task.goal.${goal.state}`);
 }
 
 /** Pure display over supplied observations. Relationships are not dependencies,
  * recorded phases are not current standing, and no label grants admission. */
 export function taskPresentation({ view, roster, changeActivity, goal, pendingGoalInput, locale, wait, waitActivities, activeChildWorks,
-    managedPending = false, standaloneManagedWork, managedPreparation, showResultShortcut = false, navigatorRequestLabel, ordinaryWaitFailureLabel, recordedDelegatedResults, roleNative }: TaskPresentationInput): TaskPresentation {
+    managedPending = false, resume, managedPreparation, showResultShortcut = false, navigatorRequestLabel, ordinaryWaitFailureLabel, recordedDelegatedResults, roleNative }: TaskPresentationInput): TaskPresentation {
     const lines: string[] = [];
-    const displayedWork = view.workId ?? standaloneManagedWork;
+    const displayedWork = resumedWork(view, resume) ?? view.workId;
     const activity = changeActivity?.workId === displayedWork ? changeActivity : undefined;
     const ownGoal = goal?.conversationId === view.conversationId ? goal : undefined;
     const others = roster.filter(other => other.conversationId !== view.conversationId && !other.archived && !other.deleted);
@@ -295,10 +309,10 @@ export function taskPresentation({ view, roster, changeActivity, goal, pendingGo
 /** Re-read current facts once at settlement; never let an older outcome claim a newer state. */
 export function managedChangeCompletionNotice(prior: Pick<ChangeView, 'workId' | 'epoch' | 'phase' | 'planVersion' | 'planningFailure' | 'providerFailure' | 'roleRequestLimit'>,
     current: ChangeView,
-    activity: TaskPresentationInput['changeActivity'], resource: ConversationView, locale: UiLocale, standaloneManagedWork?: string): string | undefined {
+    activity: TaskPresentationInput['changeActivity'], resource: ConversationView, locale: UiLocale, resume?: ManagedResume): string | undefined {
     if (prior.workId !== current.workId || prior.epoch !== current.epoch || prior.phase !== current.phase ||
         !activity || activity.workId !== current.workId || activity.recordedPhase !== current.phase ||
-        (resource.workId ?? standaloneManagedWork) !== current.workId || resource.state !== 'IDLE' || resource.inputNeeded || activity.activationPending ||
+        (resumedWork(resource, resume) ?? resource.workId) !== current.workId || resource.state !== 'IDLE' || resource.inputNeeded || activity.activationPending ||
         current.ownerActivation === 'pending' || !['ACTIVE', 'DELIVERED'].includes(activity.state))
         return undefined;
     const context = modelContextPresentation(current.modelContextFailure, current.workId, locale);

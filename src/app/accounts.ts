@@ -253,10 +253,11 @@ export class ApplicationAccounts {
             return { savedScope: 'application', patterns, models, activeExecutionChanged: false };
         }, true);
     }
-    async configure(config: Record<string, unknown>) {
+    async configure(config: Record<string, unknown>, validate?: () => void) {
         const candidate = structuredClone(config);
         return this.serial(async () => {
             this.controller.assertApplicationMutationAllowed();
+            validate?.();
             admitCredentials(readObject(join(this.directory, 'auth.json'), true));
             // A broken previous model file must be replaceable by a validated
             // candidate. Still reject unsafe files/links and oversized sources.
@@ -276,6 +277,7 @@ export class ApplicationAccounts {
                 writeObject(staged, candidate, this.assertOwner);
                 await this.catalogue({ modelsPath: staged });
                 this.controller.assertApplicationMutationAllowed();
+                validate?.();
                 writeObject(join(this.directory, 'models.json'), candidate, this.assertOwner);
             }
             finally {

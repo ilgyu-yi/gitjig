@@ -4,6 +4,22 @@ import {nativeConfigurationFixture} from './repository-configuration-fixture.mjs
 import {parseProviderConfigurationProfile,validateProviderConfigurationTarget} from '../../dist/platform/repository-configuration-profile.js';
 const mutating=f=>f.requests.filter(r=>r.method!=='GET');
 async function preview(client,f){return client.previewConfiguration({operationId:'owner-operation',target:f.target,desired:f.profile});}
+for(const provider of ['gitea','gitlab']){
+ test(provider+' native preview and preparation share the configured operation limit while unused writes still expire', async t=>{
+  const f=await nativeConfigurationFixture(provider);t.after(()=>f.close());
+  const deadlines=t.mock.method(AbortSignal,'timeout');
+  const client=await f.client(),plan=await preview(client,f),step=plan.steps[0];
+  const handle=await client.prepareConfigurationStep({plan,stepId:step.id,revisionId:'native-revision'});
+  assert.deepEqual(deadlines.mock.calls.map(c=>c.arguments[0]),Array(2).fill(Number(process.env.GITJIG_HOSTED_OPERATION_MS??3600000)));
+  const later=performance.now()+30001;
+  t.mock.method(performance,'now',()=>later);
+  const count=f.requests.length,attempt=await client.invokePreparedConfigurationStep(handle);
+  assert.equal(attempt.outcome,'refused');
+  assert.equal(attempt.handoff,'not-started');assert.match(attempt.reason,/expired/);
+  assert.equal(f.requests.length,count);assert.equal(mutating(f).length,0);
+  await assert.rejects(client.invokePreparedConfigurationStep(handle),/unused/);
+ });
+}
 test('native provider previews and sealed sparse effects preserve unrelated fields and principal arrays without raw private bodies',async()=>{
  for(const provider of ['gitea','gitlab']){
   const f=await nativeConfigurationFixture(provider);try{const client=await f.client(),plan=await preview(client,f);assert.equal(plan.steps.length,2);assert.equal(mutating(f).length,0);assert.equal(JSON.stringify(plan).includes('fixture-private-native'),false);
@@ -24,7 +40,14 @@ test('native actor, administration, inherited/missing ownership and selected-bas
 test('partial silent native write and lost response retain original unknown outcomes; read-only reconciliation never replays',async()=>{
  for(const mode of ['silent','lost','denied']){
   const f=await nativeConfigurationFixture('gitea',{intercept:({req,res,relative,body,state,send})=>{if(req.method!=='PATCH'||!relative.endsWith('/main'))return false;if(mode==='denied'){send({},403);return true;}state.protection.required_approvals=body.required_approvals;if(mode==='lost'){res.destroy();return true;}send(state.protection);return true;}});
-  try{const client=await f.client(),plan=await preview(client,f),handle=await client.prepareConfigurationStep({plan,stepId:'patch-native-protection',revisionId:'journal'}),result=await client.invokePreparedConfigurationStep(handle);assert.equal(result.outcome,'unknown');assert.equal(result.handoff,'request-created');const writes=mutating(f).length;const observed=await client.reconcileConfigurationStep({plan,stepId:'patch-native-protection'});assert.equal(observed.outcome,'unknown');assert.equal(mutating(f).length,writes);if(mode!=='denied')assert.ok(observed.fieldObservations.some(o=>o.path==='protection.required_approvals'&&o.state==='matching'));}
+  try {
+   const client = await f.client(), plan = await preview(client, f);
+   const protection = {plan, stepId: 'patch-native-protection', revisionId: 'journal'};
+   await assert.rejects(client.prepareConfigurationStep(protection), /revise the original preview/);
+   assert.equal(mutating(f).length, 0);
+   const repository = await client.prepareConfigurationStep({plan, stepId: 'patch-native-repository', revisionId: 'repository'});
+   assert.equal((await client.invokePreparedConfigurationStep(repository)).outcome, 'confirmed');
+   const handle=await client.prepareConfigurationStep(protection),result=await client.invokePreparedConfigurationStep(handle);assert.equal(result.outcome,'unknown');assert.equal(result.handoff,'request-created');const writes=mutating(f).length;const observed=await client.reconcileConfigurationStep({plan,stepId:'patch-native-protection'});assert.equal(observed.outcome,'unknown');assert.equal(mutating(f).length,writes);if(mode!=='denied')assert.ok(observed.fieldObservations.some(o=>o.path==='protection.required_approvals'&&o.state==='matching'));}
   finally{await f.close();}
  }
 });

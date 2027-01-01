@@ -5,7 +5,8 @@ import { showInspectionText, showReviewText, type ReviewPageHost } from './exact
 import { quoteText } from './inspection-text.js';
 import { conversationStartupFailure, runtimeRepairAction } from './failure-details.js';
 import type { Controller } from '../controller/controller.js';
-import { inputDeliveryCheckStopped, type ConversationView } from '../controller/interaction-types.js';
+import type { ConversationView } from '../controller/interaction-types.js';
+import { inputDeliveryDiagnostic } from './input-presentation.js';
 import type { HostCommand, HostCommandContext, HostCommandOutcome } from './host-commands.js';
 import { observeRecovery } from './recovery-navigation.js';
 import { chooseUiItem, type UiChoiceHost } from './choices.js';
@@ -16,6 +17,7 @@ export interface RetainedInputHost extends ReviewPageHost, UiChoiceHost {
     inputWithdrawn?(target: string, receipt: RetainedInput): void;
     configureRuntime?(target: string, focus?: HostCommandContext['runtimeSetupFocus']): Promise<boolean>;
     configureModel?(target: string, assertCurrent: () => void): Promise<boolean>;
+    openCoordinator?(conversationId: string): Promise<void>;
     inspectWork(target: string, workId: string, context?: HostCommandContext): Promise<void | HostCommandOutcome>;
     notice(text: string, wrap?: boolean): void;
     locale?(target: string): UiLocale;
@@ -33,20 +35,23 @@ export function interruptedOriginalInput(view: Pick<ConversationView, 'state' | 
         return input;
 }
 
-export function inputDeliveryDiagnostic(reason: string, locale: UiLocale): string {
-    return reason === inputDeliveryCheckStopped ? translator(locale)('input.deliveryCheckStopped') : reason;
-}
-
 /** Presentation of the Controller's current closed-role withdrawal proof, not admission. */
 export function isClosedRoleFeedback(input: RetainedInput | undefined): boolean {
-    return !!input && input.eligible && input.retryEligible === false && input.withdrawEligible === true && typeof input.workId === 'string' && !!input.workId;
+    return !!input && !input.unstartedManual && !input.cancelledAssignment && !input.ownerDelivery && input.eligible &&
+        input.retryEligible === false && input.withdrawEligible === true && typeof input.workId === 'string' && !!input.workId;
 }
 
 function inputStatus(input: RetainedInput, continuation?: InterruptedContinuation) {
     if (continuation?.inputId === input.inputId)
         return continuation.state === 'exhausted' ? 'input.recoveryAllowanceRequired' : 'input.recoveryUnsent';
     if (input.exhaustedGoalWorkId) return 'input.recoveryAllowanceRequired';
+    if (input.refusedSummary) return 'input.refusedSummary';
     if (input.waitDelivery) return 'input.recoveryWaitDelivery';
+    if (input.replaceWait) return 'input.queuedDuringWait';
+    if (input.unstartedManual) return 'input.recoveryManual';
+    if (input.cancelledAssignment) return 'input.cancelledAssignment';
+    if (input.ownerDelivery === 'feedback') return 'input.ownerChangeFeedback';
+    if (input.assignmentFeedback) return 'input.assignmentFeedback';
     if (isClosedRoleFeedback(input)) return 'input.recoveryFeedback';
     if (input.interruptedBoundary === 'captureChanged') return 'input.recoveryCaptureChanged';
     if (input.interruptedBoundary === 'protectionChanged') return 'input.recoveryBinding.protection';
@@ -66,6 +71,60 @@ export function inputCommands(host: RetainedInputHost): HostCommand[] {
         name: 'inputs', descriptionId: 'command.description.inputs',
         run: (_argument, target, context) => reviewConversationInputs(host, target, { context })
     }];
+}
+
+function refusedSummaryDetails(summary: NonNullable<RetainedInput['refusedSummary']>, locale: UiLocale) {
+    const t = translator(locale);
+    return [
+        t('input.refusedSummaryDestination', { destination: quoteText(summary.destination) }),
+        t('input.refusedSummaryFindings'),
+        ...summary.findings.map(finding => quoteText(finding.description) + ' · ' + quoteText(finding.id)),
+        '',
+        t('input.refusedSummaryIds', { operation: quoteText(summary.operationId), work: quoteText(summary.workId) }),
+        t('input.refusedSummaryAssignment', { assignment: quoteText(summary.assignmentId) }),
+        t('input.refusedSummaryResult', { result: quoteText(summary.resultId), conversation: quoteText(summary.conversationId) }),
+    ].join('\n');
+}
+
+async function reviewPublicationWait(host: RetainedInputHost, target: string, locale: UiLocale, current: () => void) {
+    const wait = observeRecovery(() => host.controller.inspectPublicationWait(target));
+    if (!wait) return;
+    const t = translator(locale);
+    const fresh = () => {
+        current();
+        if (host.controller.inspectPublicationWait(target)?.fingerprint !== wait.fingerprint)
+            throw Error(t('input.recoveryChanged'));
+    };
+    const title = t('input.refusedSummary');
+    const text = [t('input.refusedSummaryQueueNext'), refusedSummaryDetails(wait, locale)].join('\n\n');
+    const proceed = await showReviewText(host, title, text, fresh, t('input.recoveryNoAction'), locale,
+        { next: t('input.recoveryNextPage'), finish: t('input.recoveryOpenActions') });
+    if (!proceed) return false;
+    const queue = t('input.refusedSummaryQueue');
+    const choice = await host.choose(title, [t('input.recoveryBackUnchanged'), queue]);
+    fresh();
+    if (choice !== queue) return false;
+    return host.controller.queuePublicationWait(target, wait.fingerprint, current);
+}
+
+export async function reviewChangeFeedback(host: RetainedInputHost, target: string, text: string, current: () => boolean) {
+    const locale = host.locale?.(target) ?? 'en', t = translator(locale);
+    const original = host.controller.inspectChangeFeedbackTarget(target);
+    if (!original) return;
+    const fresh = () => {
+        if (!host.isCurrent(target) || !current() || !isDeepStrictEqual(original, host.controller.inspectChangeFeedbackTarget(target)))
+            throw Error(t('input.changeFeedbackChanged'));
+    };
+    fresh();
+    const title = t('input.changedReply');
+    const scope = t('input.changedReplyScope', { work: quoteText(original.workId), project: quoteText(original.projectId) });
+    if (!await showReviewText(host, title, scope + '\n\n' + quoteText(text), fresh, t('input.recoveryNoAction'), locale,
+        { next: t('input.recoveryNextPage'), finish: t('input.recoveryOpenActions') })) return;
+    const save = t('input.keepChangeFeedback');
+    const choice = await host.choose(title, [t('input.recoveryBackUnchanged'), save]);
+    if (choice !== save) return;
+    fresh();
+    return original;
 }
 
 export async function reviewConversationInputs(host: RetainedInputHost, target: string, {
@@ -113,6 +172,17 @@ export async function reviewConversationInputs(host: RetainedInputHost, target: 
             continuation = await inspectContinuation(inputs);
             current();
             if (!inputs.length) {
+                if (!completedAction && !blockedDraft) {
+                    const queued = await reviewPublicationWait(host, target, locale, current);
+                    if (queued === false) return dismissal();
+                    if (queued) {
+                        completedAction = true;
+                        if (!host.isCurrent(target) || currentLocale() !== locale) return dismissal();
+                        host.notice(t('input.refusedSummaryQueued'));
+                        focusedInput = 'input:' + queued;
+                        continue;
+                    }
+                }
                 if (withdrew && blockedDraft)
                     host.notice(t('input.recoveryWithdrawnDraft'));
                 else if (!completedAction)
@@ -120,7 +190,7 @@ export async function reviewConversationInputs(host: RetainedInputHost, target: 
                 return 'completed';
             }
             const rows = inputs.map((input, i) => {
-                const preview = stripTerminalSequences(input.text ?? t('input.recoveryRequest'))
+                const preview = stripTerminalSequences(input.refusedSummary?.destination ?? input.text ?? t('input.recoveryRequest'))
                     .replace(/[\x00-\x1f\x7f-\x9f]/gu, ' ').slice(0, 80);
                 return { value: 'input:' + input.inputId, label: `${i + 1}. ${t(inputStatus(input, continuation))} · ${preview}` };
             });
@@ -141,6 +211,9 @@ export async function reviewConversationInputs(host: RetainedInputHost, target: 
             current();
             const row = host.controller.inspectConversationInputs(target).find(row => row.inputId === reviewed.inputId);
             if (!row || row.fingerprint !== reviewed.fingerprint || row.failure !== reviewed.failure ||
+                row.ownerDelivery !== reviewed.ownerDelivery ||
+                !isDeepStrictEqual(row.assignmentFeedback, reviewed.assignmentFeedback) ||
+                !isDeepStrictEqual(row.cancelledAssignment, reviewed.cancelledAssignment) ||
                 (submittedFeedback && (!isClosedRoleFeedback(reviewed) || !isClosedRoleFeedback(row))))
                 throw Error(t('input.recoveryChanged'));
             return row;
@@ -195,44 +268,77 @@ export async function reviewConversationInputs(host: RetainedInputHost, target: 
         const verifiesProjectCapture = !!canContinue && !!host.controller.inspectConversation(target).projectId;
         const openActions = input.eligible || !!canContinue || !!exhaustedWork || !!runtimeChanged && !!configureRuntime;
         const originalWork = !openActions &&
-            (input.state === 'RECONCILIATION_REQUIRED' || input.legacyHistory === 'held') ? input.workId : undefined;
+            (input.state === 'RECONCILIATION_REQUIRED' || input.legacyHistory === 'held' || input.assignmentFeedback?.ownerWorkId)
+            ? input.workId : undefined;
         const attemptedWork = exhaustedWork ?? ((input.interrupted || input.interruptedBoundary) ? input.workId : undefined);
-        const directWork = input.blockingWorkIds.length === 0 ? originalWork : undefined;
+        const directWork = input.blockingWorkIds.length === 0 ||
+            input.assignmentFeedback?.ownerWorkId && input.blockingWorkIds.length === 1 && input.blockingWorkIds[0] === originalWork
+            ? originalWork : undefined;
         const workRoutes = input.blockingWorkIds.map(id => '/work ' + id);
-        const next = input.queuedGoalContinuation ? t(input.exhaustedGoalWorkId ? 'input.goalAllowanceNext' : 'input.goalResumeNext') :
-            exhaustedWork ? t('input.recoveryAllowanceNext') :
-                runtimeChanged ? t('input.recoveryBinding.runtimeNext') : needsRuntime() ? t('input.recoveryRuntimeNext') :
-                    needsModel() ? t('input.recoveryModelNext') :
-                        focusedRepair ? t('input.recoveryRuntimeRepairNext', { action: t(focusedRepair.action.label) }) :
-                            input.waitDelivery ? t('input.recoveryWaitDeliveryNext') :
-                                canContinue ? t('input.recoveryPreDispatchNext') : feedback ? t('input.recoveryFeedbackNext') :
-                                    input.legacyHistory === 'held' ? t('input.recoveryLegacyHeldNext') :
-                                        input.legacyHistory && input.eligible ? t('input.recoveryLegacyNext') :
-                                            input.interruptedBoundary ? t(`input.recoveryAbrupt.${input.interruptedBoundary}`) :
-                                                input.eligible ? t(input.interrupted ? 'input.recoveryInterruptedNext' : 'input.recoveryRetryNext') :
-                                                    workRoutes.length ? t('input.recoveryBlockers', { routes: workRoutes.map(quoteText).join(' · ') }) :
-                                                        originalWork ? t('input.recoveryInspectOriginalNext') :
-                                                            t('input.recoveryInspectNext');
+        const nextStep = () => {
+            if (reviewed.queuedGoalContinuation) return t(reviewed.exhaustedGoalWorkId ? 'input.goalAllowanceNext' : 'input.goalResumeNext');
+            if (exhaustedWork) return t('input.recoveryAllowanceNext');
+            if (runtimeChanged) return t('input.recoveryBinding.runtimeNext');
+            if (needsRuntime()) return t('input.recoveryRuntimeNext');
+            if (needsModel()) return t('input.recoveryModelNext');
+            if (focusedRepair) return t('input.recoveryRuntimeRepairNext', { action: t(focusedRepair.action.label) });
+            if (reviewed.refusedSummary) return t('input.refusedSummaryDeliver');
+            if (reviewed.waitDelivery) return t('input.recoveryWaitDeliveryNext');
+            if (reviewed.closedWaitGoalId) return t('input.closedGoalResult', { goal: quoteText(reviewed.closedWaitGoalId) });
+            if (reviewed.replaceWait) return t('input.replaceWaitNext');
+            if (reviewed.unstartedManual) return t(reviewed.runId ? 'input.recoveryManualStopped' : 'input.recoveryManualNext');
+            if (canContinue) return t('input.recoveryPreDispatchNext');
+            if (reviewed.cancelledAssignment) return t(reviewed.cancelledAssignment.assessed
+                ? 'input.cancelledAssessed' : 'input.cancelledPending', { assignment: quoteText(reviewed.cancelledAssignment.assignmentId) });
+            if (reviewed.assignmentFeedback?.ownerWorkId) return t('input.assignmentOwnerNext', {
+                work: quoteText('/work ' + reviewed.assignmentFeedback.ownerWorkId)
+            });
+            if (reviewed.assignmentFeedback?.coordinatorId) return t('input.assignmentFeedbackNext', {
+                assignment: quoteText(reviewed.assignmentFeedback.assignmentId), coordinator: quoteText(reviewed.assignmentFeedback.coordinatorId)
+            });
+            if (reviewed.heldChangeId) return t('input.changedReplyHeld', { work: quoteText(reviewed.heldChangeId) });
+            if (reviewed.ownerDelivery) return t(reviewed.ownerDelivery === 'feedback' ? 'input.ownerChangeNext' : 'input.separateScopeNext');
+            if (feedback) return t('input.recoveryFeedbackNext');
+            if (reviewed.legacyHistory === 'held') return t('input.recoveryLegacyHeldNext');
+            if (reviewed.legacyHistory && reviewed.eligible) return t('input.recoveryLegacyNext');
+            if (reviewed.interruptedBoundary) return t(`input.recoveryAbrupt.${reviewed.interruptedBoundary}`);
+            if (reviewed.eligible) return t(reviewed.interrupted ? 'input.recoveryInterruptedNext' : 'input.recoveryRetryNext');
+            if (workRoutes.length) return t('input.recoveryBlockers', { routes: workRoutes.map(quoteText).join(' · ') });
+            if (reviewed.unfinishedGoalId) return t('input.goalPendingNext');
+            return t(originalWork ? 'input.recoveryInspectOriginalNext' : 'input.recoveryInspectNext');
+        };
+        const replyWork = input.replyWorkId ?? input.workId;
         const text = [
             t(inputStatus(input, continuation)),
+            ...(input.stoppedTaskIds ? [t('input.recoveryAssignedStops', {
+                routes: input.stoppedTaskIds.map(id => quoteText('/work ' + id)).join(' · ')
+            })] : []),
             ...(input.lastInterruption ? [
                 t(input.lastInterruption.modelAttemptRecorded ? 'input.recoveryAttemptRecorded' : 'input.recoveryNoAttemptRecorded'),
                 t(input.lastInterruption.executionCharged ? 'input.recoveryAttemptCharged' : 'input.recoveryAttemptReleased'),
             ] : []),
-            next,
+            nextStep(),
+            ...(input.refusedSummary ? [refusedSummaryDetails(input.refusedSummary, locale)] : []),
             ...(openActions && attemptedWork ? [t('input.recoveryAttemptNext')] : []),
             ...(verifiesProjectCapture ? [t('input.recoveryPreDispatchCapture')] : []),
-            `${t('input.recoveryDiagnostic')}\n${diagnostic ? quoteText(inputDeliveryDiagnostic(diagnostic, locale)) : t('input.recoveryNoFailure')}`,
-            `${t('input.recoveryRequest')}\n${input.text === null ? '—' : quoteText(input.text)}`,
+            ...(diagnostic || !input.refusedSummary ? [
+                `${t('input.recoveryDiagnostic')}\n${diagnostic ? quoteText(inputDeliveryDiagnostic(diagnostic, locale)) : t('input.recoveryNoFailure')}`,
+            ] : []),
+            ...(input.refusedSummary ? [] : [
+                `${t('input.recoveryRequest')}\n${input.text === null ? '—' : quoteText(input.text)}`,
+            ]),
             ...(previousFailure ? [`${t('input.recoveryPreviousFailure')}\n${quoteText(previousFailure)}`] : []),
-            `${t('input.recoveryDetails')}\n${canContinue || scopeChanged || input.queuedGoalContinuation
+            `${t('input.recoveryDetails')}\n${canContinue || scopeChanged || input.queuedGoalContinuation || input.unfinishedGoalId || input.unstartedManual ||
+                input.closedWaitGoalId || input.assignmentFeedback || input.cancelledAssignment || input.ownerDelivery || input.heldChangeId ||
+                input.replaceWait || input.replyWorkId || input.stoppedTaskIds || !input.explanation
                 ? ''
                 : quoteText(input.explanation) + '\n'}${t('input.recoveryReference', {
-                    input: quoteText(input.inputId), work: input.workId ? quoteText(input.workId) : '—',
+                    input: quoteText(input.inputId), work: replyWork ? quoteText(replyWork) : '—',
                     run: input.runId ? quoteText(input.runId) : '—',
                 })}`,
         ].join('\n\n');
-        const finish = directWork ? t('input.recoveryInspectOriginal') :
+        const coordinator = host.openCoordinator && input.assignmentFeedback?.coordinatorId;
+        const finish = coordinator ? t('input.openCoordinator') : directWork ? t('input.recoveryInspectOriginal') :
             openActions || input.blockingWorkIds.length ? t('input.recoveryOpenActions') : undefined;
         if (!finish) {
             await showInspectionText(host, t('input.recoveryReview'), text, fresh, t('input.recoveryNoAction'), locale, t('input.recoveryNextPage'));
@@ -246,6 +352,11 @@ export async function reviewConversationInputs(host: RetainedInputHost, target: 
             if (submittedFeedback)
                 return 'cancelled';
             continue;
+        }
+        if (coordinator && host.openCoordinator) {
+            fresh();
+            await host.openCoordinator(coordinator);
+            return 'completed';
         }
         if (!openActions) {
             if (directWork) {
@@ -274,8 +385,10 @@ export async function reviewConversationInputs(host: RetainedInputHost, target: 
             returnToReview = { input: reviewed, continuation };
             continue;
         }
-        const retry = t(canContinue ? 'input.recoveryPreDispatchRetry' : input.waitDelivery ? 'input.recoveryWaitDeliver' : 'input.recoveryRetry');
-        const withdraw = t(feedback ? 'input.keepFeedback' : 'input.recoveryWithdraw');
+        const retry = t(canContinue ? 'input.recoveryPreDispatchRetry' : input.waitDelivery ? 'input.recoveryWaitDeliver'
+            : input.replaceWait ? 'input.replaceWait' : 'input.recoveryRetry');
+        const withdraw = t(input.cancelledAssignment || input.ownerDelivery ? 'input.withdrawDelivery'
+            : feedback ? 'input.keepFeedback' : 'input.recoveryWithdraw');
         const repair = needsRuntime();
         const firstModel = !repair && needsModel();
         const nextAction = repair ? t('requestSetup.openRuntime') : firstModel ? t('input.recoveryChooseModel') : retry;
@@ -397,7 +510,8 @@ export async function reviewConversationInputs(host: RetainedInputHost, target: 
             host.inputWithdrawn?.(target, receipt);
             withdrew = true;
             completedAction = true;
-            host.notice(t('input.recoveryWithdrawn'));
+            host.notice(t(receipt.cancelledAssignment ? 'input.cancelledDeliveryKept'
+                : receipt.ownerDelivery === 'feedback' ? 'input.ownerChangeKept' : 'input.recoveryWithdrawn'));
         }
         if (submittedFeedback) return 'cancelled';
     }

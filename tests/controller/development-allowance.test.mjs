@@ -11,6 +11,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {createAssistantMessageEventStream} from '@earendil-works/pi-ai/compat';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
+import {copyCriteriaPayload} from './criteria-refresh-fixture.mjs';
 import {scripted} from './effect-fixture.mjs';
 const root=await temporaryDirectory('development-episodes');
 const shim=path.join(root,'scope.mjs');await fs.writeFile(shim,'export async function createScope(options){return globalThis.__developmentEpisodeScope(options)}');
@@ -23,7 +24,7 @@ globalThis.__developmentEpisodeScope=async options=>{
 };
 const {openController}=await import('../../dist/controller/index.js');
 import {defaultDevelopmentPolicy,evaluateDevelopmentAdmission,reserveDevelopmentEpisode,initialDevelopmentState} from '../../dist/controller/development-allowance.js';
-import {hash} from '../../dist/controller/change-files.js';
+import {delta,effective,hash} from '../../dist/controller/change-files.js';
 import {caseDescriptor,compareCases} from '../../dist/controller/check-cases.js';
 import {parseCheckOutput} from '../../dist/workflow/protocol.js';
 import {changeCommandResult} from '../../dist/cli/change-result.js';
@@ -35,7 +36,7 @@ async function world(t,managed=false,isolatedCriteria=false){
  await fs.writeFile(path.join(source,'consumer.cjs'),'module.exports=0;\n');
  await fs.writeFile(path.join(source,'check.cjs'),`const fs=require('fs'),p=require('path');const value=require('./consumer.cjs');const descriptor=JSON.parse(fs.readFileSync(p.join(process.env.GITJIG_EPISODE_INPUT,'verification-cases.json'),'utf8'));console.log(JSON.stringify({version:1,assertions:[{id:'one',passed:value>=1},{id:'two',passed:value>=2},{id:'three',passed:value===3}],cases:descriptor.cases.map(c=>({id:c.id,inputDigest:c.inputDigest,observed:{kind:value===Number(c.declaration.input.literalUtf8)?'return':'rejection',value:String(value)}}))}));\n`);
  let open=openController,payload;
- if(isolatedCriteria){payload=path.join(dir,'payload');await fs.mkdir(payload);await fs.cp(await fs.realpath('dist'),path.join(payload,'dist'),{recursive:true});await fs.copyFile('package.json',path.join(payload,'package.json'));for(const name of ['node_modules','runtime'])await fs.symlink(path.resolve(name),path.join(payload,name));for(const name of ['MISSION.md','PRINCIPLES.md','DESIGN.md','CONTRACTS.md'])await fs.copyFile(name,path.join(payload,name));({openController:open}=await import(pathToFileURL(path.join(payload,'dist/controller/index.js')).href));}
+ if(isolatedCriteria){payload=path.join(dir,'payload');await copyCriteriaPayload(payload);({openController:open}=await import(pathToFileURL(path.join(payload,'dist/controller/index.js')).href));}
  const c=await open({installationHome:home,...(managed?{runtimeProfile,interactionDelegation:{projectIds:['P'],maxAssignments:1}}:{})});if(!c.listProjects().some(project=>project.id==='P'))await c.registerProject({id:'P',sourceRoot:source});let passed=false;
  t.after(async()=>{await c.close();if(!passed){keep=true;t.diagnostic('Retained development episode world '+dir);}});
  return {c,home,source,payload,pass(){passed=true;}};
@@ -127,7 +128,10 @@ test('applied historical owner inputs do not exhaust the original governed queue
   assert.equal(cold.inspectConversationInputStatus(cid),undefined);assert.deepEqual(cold.inspectConversationInputs(cid),[]);
   const s=cold.store,first=receipts[0],direction=s.one('SELECT * FROM conversation_directions WHERE conversation=? AND revision=?',cid,first.directionRevision),decision=JSON.parse(direction.data).decision,launch=s.one('SELECT * FROM role_launches WHERE id=?',decision.launch),run=s.one('SELECT * FROM runs WHERE id=?',launch.run),output=s.one('SELECT * FROM role_outputs WHERE launch=?',launch.id);
   const changeData=(table,id,mutate)=>{const row=s.one('SELECT * FROM '+table+' WHERE id=?',id),data=JSON.parse(row.data);mutate(data);s.run('UPDATE '+table+' SET data=? WHERE id=?',JSON.stringify(data),id);};
+  const duplicateDirection=()=>s.run(`INSERT INTO conversation_directions
+   SELECT ?,MAX(revision)+1,?,? FROM conversation_directions WHERE conversation=?`,cid,first.sourceId,direction.data,cid);
   const changes=[
+   duplicateDirection,
    ()=>s.run('UPDATE sources SET raw=? WHERE id=?','Forged owner text',first.sourceId),
    ()=>s.run('UPDATE conversation_inputs SET text=? WHERE id=?','Forged input text',first.inputId),
    ()=>s.run('UPDATE conversation_inputs SET work=? WHERE id=?',null,first.inputId),
@@ -142,10 +146,22 @@ test('applied historical owner inputs do not exhaust the original governed queue
    ()=>changeData('role_launches',launch.id,data=>{data.stage='unknown';}),
   ];
   for(const mutate of changes){const marker=Error('rollback');assert.throws(()=>s.tx(()=>{mutate();assert.ok(cold.inspectConversationInputCapacity(cid).queued>=1,'Changed/unavailable proof remains pending');throw marker;}),error=>error===marker);assert.equal(cold.inspectConversationInputCapacity(cid).historicalApplied,16);}
-  const history=JSON.parse(run.data).historyRef,native=await fs.readFile(history);try{await fs.writeFile(history,Buffer.from('x'.repeat(native.length)));assert.equal(cold.inspectConversationInputCapacity(cid).historicalApplied,0,'Mutated Native bytes cannot inherit cached classification');}finally{await fs.writeFile(history,native);}
+  const history=JSON.parse(run.data).historyRef,native=await fs.readFile(history);
+  try {
+   await fs.writeFile(history,Buffer.from('x'.repeat(native.length)));
+   assert.equal(cold.inspectConversationInputCapacity(cid).historicalApplied,0,'Mutated Native bytes cannot inherit cached classification');
+   assert.equal(cold.inspectGoalCreation(cid).hold?.kind,'inputs');
+  } finally { await fs.writeFile(history,native); }
   assert.equal(cold.inspectConversationInputCapacity(cid).historicalApplied,16);
+  assert.equal(cold.inspectGoalCreation(cid).hold,null);
+  const goal=cold.createGoal({conversationId:cid,endpoint:'response',objective:'Explain the reviewed change.',criteria:['Identify the original check.']});
+  assert.deepEqual(cold.pendingGoalInput(goal.goalId),[]);
+  const control={goalId:goal.goalId,expectedRevision:goal.revision};
+  assert.throws(()=>cold.startGoal({...control,reconcileInputId:first.inputId,model}),/no longer pending/);
+  await cold.pauseGoal({...control,cancel:true,reason:'Keep the original work for independent follow-up.'});
   const ledger=()=>JSON.stringify(['conversation_inputs','conversation_directions','sources','conversation_views','runs','budgets'].map(table=>s.all('SELECT * FROM '+table+' ORDER BY rowid'))),priorLedger=ledger();
-  assert.throws(()=>cold.interactions.enqueue({conversationId:cid,expectedGeneration:cold.inspectConversation(cid).generation,text:'Stale prepared capacity must refuse',mode:'idle'},undefined,()=>s.run('UPDATE sources SET raw=? WHERE id=?','Concurrent source drift',first.sourceId)),/capacity changed/);
+  for (const change of [duplicateDirection,()=>s.run('UPDATE sources SET raw=? WHERE id=?','Concurrent source drift',first.sourceId)])
+   assert.throws(()=>cold.interactions.enqueue({conversationId:cid,expectedGeneration:cold.inspectConversation(cid).generation,text:'Stale prepared capacity must refuse',mode:'idle'},undefined,change),/capacity changed/);
   assert.equal(ledger(),priorLedger,'Actual enqueue transaction rolls back concurrent proof drift and adds no input/source/draft/usage');
   const receipt=await cold.queueConversationInput({conversationId:cid,expectedGeneration:cold.inspectConversation(cid).generation,text:'A new owner request after sixteen actual independently applied directions',mode:'idle'});assert.ok(receipt.inputId);
   for(const row of originalRows)assert.deepEqual(cold.store.one('SELECT * FROM conversation_inputs WHERE id=?',row.id),row);
@@ -344,16 +360,30 @@ test('actual split public workflow admits one development, two repairs and one g
   const after=f.c.store.one('SELECT * FROM check_runs WHERE id=?',proof.after),before=f.c.store.one('SELECT * FROM check_runs WHERE id=?',proof.before),run=f.c.store.one('SELECT * FROM runs WHERE id=?',after.run);
   const mutations=[()=>{const data=JSON.parse(after.data);data.actual.stdout='{}';f.c.store.run('UPDATE check_runs SET data=? WHERE id=?',JSON.stringify(data),after.id);},()=>{const data=JSON.parse(before.data);data.check.command+=' changed';f.c.store.run('UPDATE check_runs SET data=? WHERE id=?',JSON.stringify(data),before.id);},()=>{const data=JSON.parse(after.data);data.expectations=null;f.c.store.run('UPDATE check_runs SET data=? WHERE id=?',JSON.stringify(data),after.id);},()=>f.c.store.run("UPDATE runs SET phase='UNKNOWN' WHERE id=?",run.id)];
   for(const mutate of mutations){const rollback=Error('rollback negative current proof');try{f.c.store.tx(()=>{mutate();assert.throws(()=>core.developmentProgress(work,proof));negativeCount++;throw rollback;});}catch(error){if(error!==rollback)throw error;}}
-  const rewrite=(row,check,verification=row.verification,allFail=false)=>{const data=JSON.parse(row.data),candidate=core.version(row.candidate),runtime=JSON.parse(f.c.store.one('SELECT data FROM runs WHERE id=?',row.run).data).runtimeProfile;data.check=structuredClone(check);data.boundVersions.verification=verification;data.caseDescriptor=caseDescriptor(check,candidate,data.boundVersions,row.run);const output=JSON.parse(data.actual.stdout);if(allFail){for(const assertion of output.assertions)assertion.passed=false;for(const item of output.cases)item.observed={kind:'rejection',value:'0'};}for(const item of output.cases)item.inputDigest=data.caseDescriptor.cases.find(value=>value.id===item.id).inputDigest;data.actual.stdout=JSON.stringify(output);data.parsed=parseCheckOutput(data.actual.stdout);data.caseResults=compareCases(check,data.caseDescriptor,data.parsed.value);data.inputHash=hash({candidate:candidate.hash,verification,check,runtime});f.c.store.run('UPDATE check_runs SET verification=?,check_id=?,data=? WHERE id=?',verification,check.id,JSON.stringify(data),row.id);};
+  const rewrite=(row,check,verification=row.verification,allFail=false)=>{const data=JSON.parse(row.data),candidate=core.version(row.candidate),runtime=JSON.parse(f.c.store.one('SELECT data FROM runs WHERE id=?',row.run).data).runtimeProfile;data.check=structuredClone(check);data.target.digest=candidate.hash;data.boundVersions.verification=verification;data.caseDescriptor=caseDescriptor(check,candidate,data.boundVersions,row.run);const output=JSON.parse(data.actual.stdout);if(allFail){for(const assertion of output.assertions)assertion.passed=false;for(const item of output.cases)item.observed={kind:'rejection',value:'0'};}for(const item of output.cases)item.inputDigest=data.caseDescriptor.cases.find(value=>value.id===item.id).inputDigest;data.actual.stdout=JSON.stringify(output);data.parsed=parseCheckOutput(data.actual.stdout);data.caseResults=compareCases(check,data.caseDescriptor,data.parsed.value);data.inputHash=hash({candidate:candidate.hash,verification,check,runtime});f.c.store.run('UPDATE check_runs SET verification=?,check_id=?,data=? WHERE id=?',verification,check.id,JSON.stringify(data),row.id);};
   const admissionNegatives=[
+   // Simulate a variable report on unchanged content across two capture orders.
+   // Rebind descriptors and targets so only the effective comparison rules this out.
+   ()=>{
+    const current=core.version(after.candidate),{digest,passes,...payload}=current.data.manifest;
+    payload.files.reverse();
+    const manifest={...payload,digest:hash(payload),passes},olderHash=hash(effective(manifest));
+    assert.notEqual(olderHash,current.hash);
+    const difference=delta(core.version(core.row(work).base).data.manifest,manifest);
+    for(const row of f.c.store.all("SELECT * FROM check_runs WHERE work=? AND candidate!=? AND json_extract(data,'$.purpose')='required'",work,after.candidate)){
+     const previous=core.version(row.candidate);
+     f.c.store.run('UPDATE change_versions SET data=?,hash=? WHERE id=?',JSON.stringify({...previous.data,manifest,delta:difference}),olderHash,previous.id);
+     rewrite(row,JSON.parse(row.data).check);
+    }
+   },
    ()=>{const key=JSON.parse(after.data).boundVersions.requirements,row=f.c.store.one('SELECT * FROM change_versions WHERE id=?',key),data=JSON.parse(row.data);data.requirements[0].text+=' forged before grant';f.c.store.run('UPDATE change_versions SET data=? WHERE id=?',JSON.stringify(data),key);},
    ()=>{for(const row of f.c.store.all("SELECT * FROM check_runs WHERE work=? AND json_extract(data,'$.purpose')='required'",work)){const check=JSON.parse(row.data).check;check.id='UNDECLARED';rewrite(row,check);}},
    ()=>{const old=f.c.store.one('SELECT * FROM change_versions WHERE id=?',after.verification),other=randomUUID();f.c.store.run('INSERT INTO change_versions VALUES(?,?,?,?,?,?,?)',other,work,'verification',old.id,old.artifact,old.hash,old.data);rewrite(after,JSON.parse(after.data).check,other);},
    ()=>{const newerRun=randomUUID(),newer=randomUUID();f.c.store.run('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)',newerRun,run.work,run.epoch,run.generation,'SETTLED',run.staging,'consumed',run.data);f.c.store.run('INSERT INTO check_runs VALUES(?,?,?,?,?,?,?,?)',newer,after.work,newerRun,after.candidate,after.verification,after.check_id,'fail',after.data);rewrite({...after,id:newer,run:newerRun},JSON.parse(after.data).check,after.verification,true);},
   ];
-  for(const mutate of admissionNegatives){const rollback=Error('rollback unsupported first-grant evidence');try{f.c.store.tx(()=>{mutate();assert.equal(core.developmentProgress(work),undefined,'Malformed requirement, undeclared check or nonselected AFTER cannot mint a conditional slot');negativeCount++;throw rollback;});}catch(error){if(error!==rollback)throw error;}}
+  for(const mutate of admissionNegatives){const rollback=Error('rollback unsupported first-grant evidence');try{f.c.store.tx(()=>{mutate();assert.equal(core.developmentProgress(work),undefined,'Unchanged content, malformed requirement, undeclared check or nonselected AFTER cannot mint a conditional slot');negativeCount++;throw rollback;});}catch(error){if(error!==rollback)throw error;}}
  }return reserve(...args);};
- const exhausted=await f.c.driveChange({workId:id,model});assert.equal(exhausted.reviewReady,false);assert.equal(authored,4);assert.equal(exhausted.developmentAllowance.status,'stopped');assert.match(exhausted.developmentAllowance.hold,/ceiling/);assert.equal(exhausted.developmentAllowance.diagnosis.failureKind,'candidate-check');assert.ok(exhausted.developmentAllowance.diagnosis.issues.some(issue=>issue.startsWith('Failed assertion:')));
+ const exhausted=await f.c.driveChange({workId:id,model});assert.equal(exhausted.reviewReady,false);assert.equal(authored,4,JSON.stringify(exhausted.blocked));assert.equal(exhausted.developmentAllowance.status,'stopped');assert.match(exhausted.developmentAllowance.hold,/ceiling/);assert.equal(exhausted.developmentAllowance.diagnosis.failureKind,'candidate-check');assert.ok(exhausted.developmentAllowance.diagnosis.issues.some(issue=>issue.startsWith('Failed assertion:')));
  const oldProof=structuredClone(core.development(id).conditional),oldCounters=f.c.store.all('SELECT * FROM budgets WHERE lineage=? ORDER BY kind',id),review=f.c.inspectChangeDevelopmentAllowance(id);assert.equal(review.minimumPolicy.baseRepairs,2);assert.equal(review.minimumPolicy.conditionalRepairs,1);
  const extended=f.c.configureChangeDevelopmentAllowance({workId:id,expectedFingerprint:review.fingerprint,reason:'Explicit controlled owner authorizes one additional base repair without technical reentries',policy:{...review.policy,baseRepairs:3,technicalReentries:0}});
  assert.equal(extended.developmentAllowance.repairs.used,3);assert.equal(extended.developmentAllowance.repairs.conditionalUsed,true);assert.deepEqual(core.development(id).conditional,oldProof);assert.deepEqual(f.c.store.all('SELECT * FROM budgets WHERE lineage=? ORDER BY kind',id),oldCounters);assert.doesNotThrow(()=>core.developmentProgress(id,oldProof));
@@ -370,7 +400,7 @@ test('actual split public workflow admits one development, two repairs and one g
   assert.equal(inspected.hold,null,'An unavailable report alone does not identify a technical reentry checkpoint');
   throw rollback;
  }),error=>error===rollback);
- const result=await f.c.driveChange({workId:id,model});assert.equal(result.reviewReady,true,JSON.stringify(result.blocked));assert.equal(authored,5);assert.equal(conditional,1);assert.equal(negativeCount,8);
+ const result=await f.c.driveChange({workId:id,model});assert.equal(result.reviewReady,true,JSON.stringify(result.blocked));assert.equal(authored,5);assert.equal(conditional,1);assert.equal(negativeCount,9);
  assert.equal(result.developmentAllowance.development.used,1);assert.equal(result.developmentAllowance.repairs.used,4);assert.equal(result.developmentAllowance.repairs.conditionalUsed,true);assert.equal(result.developmentAllowance.technicalReentries.used,0);assert.equal(result.developmentAllowance.status,'ready');
  const episodes=f.c.store.all("SELECT DISTINCT json_extract(data,'$.developmentEpisode.episodeId') AS id FROM runs WHERE work=? AND json_extract(data,'$.developmentEpisode.episodeId') IS NOT NULL",id);assert.equal(episodes.length,5);assert.ok(episodes.some(row=>row.id===firstEpisode));
  assert.equal(f.c.store.one("SELECT COUNT(*) AS n FROM role_launches WHERE work=? AND role='repairer'",id).n,4);assert.ok(roles.includes('reviewer'));assert.ok(f.c.inspectChangeResult(id).checks.entries.some(row=>row.passed));

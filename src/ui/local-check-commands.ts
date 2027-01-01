@@ -1,14 +1,15 @@
 import { chooseRecoveryEntry, type RecoveryNavigation } from './recovery-navigation.js';
 import type { Controller } from '../controller/controller.js';
-import { initialWorkAllowance } from '../controller/local-checks.js';
-import { localCheckResultText, localCheckReviewText, localCheckHistoryText, localCheckResumeHold, offersLocalCheckEvidence, isLocalCheckUnallocated } from './local-check-result.js';
-import { appendObservation } from './inspection-text.js';
+import { operationalDefaults } from '../app/operational-limits.js';
+import { localCheckResultText, localCheckReviewText, localCheckHistoryText, localCheckHistoryNotes, localCheckResumeHold, offersLocalCheckEvidence, isLocalCheckUnallocated } from './local-check-result.js';
+import { appendObservation, escapeDisplayControls, historyTag } from './inspection-text.js';
 import { translator, uiText, type UiLocale } from './i18n.js';
 import { chooseUiItem, type UiChoice } from './choices.js';
 import { showReviewAction, type ReviewPrimaryAction } from './exact-review.js';
 import { readSingleLineInput } from './product-input.js';
 interface Host extends RecoveryNavigation {
-    evidence?(original: import('../controller/local-checks.js').LocalCheckView, action: 'inspect' | 'record'): Promise<boolean>;
+    fromWork?: boolean;
+    evidence?: import('./local-evidence-commands.js').LocalEvidenceCheck;
     controller: Controller;
     projectId: string;
     signal: AbortSignal;
@@ -18,7 +19,7 @@ interface Host extends RecoveryNavigation {
     hasSource(): boolean;
     guardSource(): void;
     choose(title: string, labels: string[]): Promise<string | undefined>;
-    chooseItems?(title: string, items: readonly UiChoice[]): Promise<string | undefined>;
+    chooseItems?(title: string, items: readonly UiChoice[], initialValue?: string): Promise<string | undefined>;
     input(title: string, value?: string, description?: string): Promise<string | undefined>;
     show(title: string, value: unknown, primary?: ReviewPrimaryAction): Promise<void>;
     notice(text: string): void;
@@ -33,7 +34,8 @@ export function localCheckCommands(h: Host) {
     const pick = <Value extends string>(title: string, items: readonly UiChoice<Value>[]) => chooseUiItem<Value>(h, title, items);
     const returnToTools = Symbol('return-to-local-tools');
     const evidenceActions = [option('correspondence', t('localCheck.actions.correspondence')), option('record', t('localCheck.actions.record'))];
-    const workRecovery = option('work', t('localCheck.actions.work'));
+    const workRecovery = h.navigate && !h.fromWork ? [option('work', t('localCheck.actions.work'))] : [];
+    const backToWork = t('workRecovery.backToOriginalWork');
     const directories = {
         work: option('work', t('localCheck.directoryWork')),
         scratch: option('scratch', t('localCheck.directoryScratch')),
@@ -91,15 +93,15 @@ export function localCheckCommands(h: Host) {
                 t('localCheck.openActions')))
                 return returnToTools;
             fresh();
-            const canReviewAnother = sameAttempt && original.latestRun?.runId === result.runId &&
-                (['failed', 'cancelled'].includes(result.status) || isLocalCheckUnallocated(result)) && !localCheckResumeHold(original, locale);
+            const canReviewAnother = sameAttempt && original.latestRun?.runId === result.runId && !localCheckResumeHold(original, locale);
+            let offerRetry = ['failed', 'cancelled'].includes(result.status) || isLocalCheckUnallocated(result);
             while (true) {
                 const available = h.hasSource();
                 const action = await pick(t('localCheck.actions.title'), [
-                    option('back', t('localCheck.actions.return')), option('receipt', t('localCheck.actions.receipt')),
-                    ...(canReviewAnother && available ? [option('retry', t('localCheck.reviewAnother'))] : []),
+                    option('back', h.fromWork ? backToWork : t('localCheck.actions.return')), option('receipt', t('localCheck.actions.receipt')),
+                    ...(offerRetry && canReviewAnother && available ? [option('retry', t('localCheck.reviewAnother'))] : []),
                     ...(applicable && available ? evidenceActions : []),
-                    ...(h.navigate ? [workRecovery] : []),
+                    ...workRecovery,
                 ]);
                 fresh();
                 if (!action || action === 'back') return returnToTools;
@@ -114,14 +116,15 @@ export function localCheckCommands(h: Host) {
                     fresh();
                     continue;
                 }
-                if (action === 'retry' && canReviewAnother && available) {
+                if (action === 'retry' && offerRetry && canReviewAnother && available) {
                     h.guardSource();
                     return { reviewWorkId: result.workId };
                 }
                 if (h.evidence && applicable && available && (action === 'correspondence' || action === 'record')) {
-                    const recorded = await h.evidence(original, action === 'record' ? 'record' : 'inspect');
-                    if (recorded) return returnToTools;
+                    const outcome = await h.evidence(original, action === 'record' ? 'record' : 'inspect');
+                    if (outcome === 'recorded') return returnToTools;
                     fresh();
+                    if (outcome === 'stale') offerRetry = true;
                     continue;
                 }
                 throw Error('Unknown local check result action');
@@ -163,7 +166,7 @@ export function localCheckCommands(h: Host) {
         };
         const readCommand = () => readSingleLineInput(async (value, issue) => {
             guard();
-            const entered = await h.input('Isolated check command · exact single line · no host shell', value, issue);
+            const entered = await h.input(t('localCheck.review.commandTitle'), value, issue);
             guard();
             return entered;
         }, checkDraft.command, t('localCheck.commandSingleLine'), value =>
@@ -191,14 +194,14 @@ export function localCheckCommands(h: Host) {
             const { command, directory } = checkDraft;
             const review = localCheckReviewText({
                 projectId: h.projectId, command, cwd: '/' + directory, nextAttemptRuntime: JSON.parse(profile),
-                executionAllowance: initialWorkAllowance,
-                scope: 'New independent owner check, not agent procedure or commit approval. /scratch cannot establish source correspondence. Project code executes only in the configured restricted runtime.'
-            });
-            if (!await showReviewAction(h, 'Review new independent local check', review, uiText(locale, 'localCheck.openConfirmation')))
+                executionAllowance: operationalDefaults.workExecution,
+                scope: t('localCheck.review.newScope')
+            }, locale);
+            if (!await showReviewAction(h, t('localCheck.review.newTitle'), review, t('localCheck.openConfirmation')))
                 return false;
             guard();
-            const choice = await pick('Explicit local check action', [
-                option('back', 'Back without starting'), option('run', 'Run new independent check'),
+            const choice = await pick(t('localCheck.review.newConfirmation'), [
+                option('back', t('localCheck.review.backNew')), option('run', t('localCheck.review.run')),
                 option('command', t('localCheck.editCommand')), option('directory', t('localCheck.editDirectory')),
             ]);
             guard();
@@ -211,7 +214,7 @@ export function localCheckCommands(h: Host) {
                 checkDraft.directory = await readDirectory() ?? directory;
                 continue;
             }
-            h.notice('Running isolated local check · ' + h.projectId + ' · /' + directory + ' · no model turn');
+            h.notice(t('localCheck.review.runNotice', { project: h.projectId, directory }));
             const outcome = await perform((signal, admit) => c.startOwnerLocalCheck({ projectId: h.projectId, command, cwd: directory, signal }, admit),
                 command, guard);
             if (outcome !== false) {
@@ -223,19 +226,30 @@ export function localCheckCommands(h: Host) {
         }
     };
     const browse = async () => {
-        let cursor: string | undefined;
+        let cursor: string | undefined, focus: string | undefined;
         const back: (string | undefined)[] = [];
         while (true) {
             h.guard();
             const page = c.listLocalChecks(h.projectId, { limit: 25, ...cursor ? { before: cursor } : {} });
-            const picked = await pick(t('localCheck.history.list', { project: h.projectId }), [
-                ...page.checks.map((check, index) => option(`check:${index}`, check.state === 'RETAINED'
-                    ? `${check.recordedState} · /${check.cwd} · ${check.commandPreview} · ${check.workId}`
-                    : t('localCheck.history.unavailableRow', { work: check.workId }))),
+            const ids = page.checks.map(check => check.workId);
+            const rows = page.checks.map((check, index) => {
+                const value = 'check:' + check.workId, work = escapeDisplayControls(check.workId);
+                const tag = historyTag(ids, index);
+                if (check.state === 'UNAVAILABLE')
+                    return { value, label: tag + ' · ' + t('localCheck.history.unavailableRow', { work }), selectedContext: '#' + work };
+                const command = escapeDisplayControls(check.commandPreview);
+                return {
+                    value, label: `${tag} · ${command} · ${check.recordedState} · /${check.cwd} · ${work}`,
+                    selectedContext: ['#' + work, `${check.recordedState} · /${check.cwd}`, t('localCheck.history.preview', { command })].join('\n')
+                };
+            });
+            const picked = await chooseUiItem(h, t('localCheck.history.list', { project: h.projectId }), [
+                ...rows,
                 ...page.nextCursor ? [option('older', t('localCheck.history.older'))] : [],
                 ...back.length ? [option('newer', t('localCheck.history.newer'))] : [],
                 option('back', t('localCheck.actions.back')),
-            ]);
+            ], rows.find(row => row.value === focus)?.value);
+            focus = undefined;
             if (!picked || picked === 'back')
                 return;
             if (picked === 'older' && page.nextCursor) {
@@ -247,13 +261,14 @@ export function localCheckCommands(h: Host) {
                 cursor = back.pop();
                 continue;
             }
-            const selected = page.checks[Number(picked.slice('check:'.length))];
+            const selected = page.checks.find(check => 'check:' + check.workId === picked);
             if (!selected)
                 throw Error('Local check selection changed');
             if (selected.state === 'UNAVAILABLE') {
                 await h.show(t('localCheck.history.unavailableTitle'), selected);
                 continue;
             }
+            focus = picked;
             const outcome = await detail(selected.workId);
             if (outcome === returnToTools) return;
             if (outcome)
@@ -276,6 +291,7 @@ export function localCheckCommands(h: Host) {
             const available = h.hasSource();
             const evidenceAvailable = applicable && available;
             const resumeHold = localCheckResumeHold(original, locale);
+            const { protection, interruption, earlier } = localCheckHistoryNotes(original, locale);
             const { result, latestRun } = original;
             const canReviewSetup = available && h.navigate && !resumeHold && result && latestRun?.phase === 'SETTLED' &&
                 latestRun.reservation === 'consumed' && latestRun.runId === result.runId && latestRun.resultId === result.resultId &&
@@ -283,15 +299,19 @@ export function localCheckCommands(h: Host) {
                 typeof latestRun.captureDigest === 'string' && latestRun.captureDigest.length > 0 && isLocalCheckUnallocated(result);
             const title = [
                 t('localCheck.history.originalTitle', { state: original.state, work: id }),
+                ...(protection ? [protection] : []),
+                ...(interruption ? [interruption] : []),
                 ...(!available ? [uiText(locale, 'local.sourceUnavailable')] : []),
                 ...(resumeHold ? [resumeHold] : []),
                 ...(h.evidence && !applicable ? [uiText(locale, 'localCheck.evidenceUnavailable')] : []),
             ].join('\n');
             const choice = await pick(title, [
-                option('history', t('localCheck.actions.history')), ...(original.result ? [option('output', t('localCheck.actions.output'))] : []),
-                ...(h.navigate ? [workRecovery] : []), ...(evidenceAvailable ? evidenceActions : []),
+                option('history', t('localCheck.actions.history')),
+                ...(result ? [option('output', t(earlier ? 'localCheck.actions.earlierOutput' : 'localCheck.actions.output'))] : []),
+                ...workRecovery, ...(evidenceAvailable ? evidenceActions : []),
                 ...(canReviewSetup ? [option('setup', t('localCheck.reviewExecutionSetup'))] : []),
-                ...(!resumeHold && available ? [option('resume', t('localCheck.actions.resume'))] : []), option('back', t('localCheck.actions.back')),
+                ...(!resumeHold && available ? [option('resume', t('localCheck.actions.resume'))] : []),
+                option('back', h.fromWork ? backToWork : t('localCheck.actions.back')),
             ]);
             guard();
             if (!choice || choice === 'back')
@@ -317,20 +337,11 @@ export function localCheckCommands(h: Host) {
                 continue;
             }
             if (choice === 'output') {
-                const work = c.inspectWork(id), result = work.currentResult;
-                const run = work.runs.find((value): value is { id: string; data: { kind: 'command-observation'; raw: string } } => {
-                    if (!value || typeof value !== 'object' || !('id' in value) || value.id !== original.result?.runId || !('data' in value)) return false;
-                    const data = value.data;
-                    return !!data && typeof data === 'object' && 'kind' in data && data.kind === 'command-observation' && 'raw' in data &&
-                        typeof data.raw === 'string';
-                });
-                if (!result || result.kind !== 'command-observation' || result.workId !== id || result.runId !== original.result?.runId ||
-                    !run ||
-                    typeof result.stdout !== 'string' || typeof result.stderr !== 'string')
-                    throw Error('Original result/run correspondence is unavailable. Reopen the retained work; no check was started.');
+                const { command, result } = c.inspectLocalCheckOutput(id);
                 guard();
-                const summary = localCheckResultText(result, run.data.raw, locale, { surface: 'retained', evidenceAvailable: applicable && h.hasSource() });
-                await h.show(t('localCheck.history.outputTitle'), appendObservation(summary, result));
+                const summary = localCheckResultText(result, command, locale, { surface: 'retained', evidenceAvailable: applicable && h.hasSource() });
+                const text = [protection, earlier, summary].filter(Boolean).join('\n\n');
+                await h.show(t('localCheck.history.outputTitle'), appendObservation(text, result));
                 guard();
                 continue;
             }
@@ -354,19 +365,20 @@ export function localCheckCommands(h: Host) {
             const review = localCheckReviewText({
                 workId: id, projectId: original.projectId, command: original.command, cwd: '/' + original.cwd,
                 epoch: original.epoch, state: original.state, allowance: original.allowance, previousRuntime: original.latestRun?.runtime ?? null,
+                protectionChange: original.protectionChange,
                 nextAttemptRuntime: JSON.parse(profile),
-                scope: 'Same original work, command and cwd. Consumed allowance remains spent; this action creates a new bounded attempt, not a replacement work or an agent approval.'
-            });
-            if (!await showReviewAction(h, 'Review original local check continuation', review, uiText(h.locale ?? 'en', 'localCheck.openConfirmation')))
+                scope: t('localCheck.review.resumeScope')
+            }, locale);
+            if (!await showReviewAction(h, t('localCheck.review.resumeTitle'), review, t('localCheck.openConfirmation')))
                 continue;
             guardResume();
-            const label = original.state === 'CANCELLED' ? 'Resume cancelled original check' : 'Resume original command';
-            const decision = await h.choose('Explicit original-check action', ['Back without resuming', label]);
+            const label = t(original.state === 'CANCELLED' ? 'localCheck.review.resumeCancelled' : 'localCheck.review.resume');
+            const decision = await pick(t('localCheck.review.resumeConfirmation'), [
+                option('back', t('localCheck.review.backResume')), option('resume', label),
+            ]);
             guardResume();
-            if (!decision || decision === 'Back without resuming')
+            if (decision !== 'resume')
                 continue;
-            if (decision !== label)
-                throw Error('Unknown original continuation action');
             originalWork = id;
             const outcome = await perform((signal, admit) => c.resumeOwnerLocalCheck({ expected: original, resumeCancelled: original.state === 'CANCELLED', signal },
                 admit),
@@ -378,5 +390,9 @@ export function localCheckCommands(h: Host) {
             return outcome;
         }
     };
-    return { newCheck, browse };
+    const openOriginal = async (id: string) => {
+        const outcome = await detail(id);
+        return outcome === returnToTools ? 'completed' as const : outcome || 'cancelled' as const;
+    };
+    return { newCheck, browse, openOriginal };
 }

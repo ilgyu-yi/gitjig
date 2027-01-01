@@ -2,8 +2,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createHash } from 'node:crypto';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { installationRecovery, runInstallationCommand } from './child.js';
 import { inventoryTree, matchesAssetInventory } from './tree.js';
 import { readPrivateBytes, readPrivateJson } from './private-files.js';
@@ -38,24 +37,23 @@ async function inspectInstallation(root: string) {
     if (manifest.format !== 1 || manifest.payloadId !== binding.payloadId || manifest.platform?.version !== '24.22.0' ||
         manifest.platform?.platform !== process.platform || manifest.platform?.arch !== process.arch || process.version !== 'v24.22.0')
         throw Error('Installation/runtime profile differs');
-    const payload = path.join(root, 'versions', binding.payloadId),
-        actual = await inventoryTree(payload),
-        bootstrap = await inventoryTree(path.join(root, 'bootstrap'));
+    const payload = path.join(root, 'versions', binding.payloadId), actual = await inventoryTree(payload);
     if (!matchesAssetInventory(actual, manifest.assets, binding.payloadId))
         throw Error('Installed payload assets missing or changed');
-    const launcherStat = await fs.lstat(path.join(root, 'gitjig'));
-    if (!launcherStat.isFile() || launcherStat.isSymbolicLink() || launcherStat.nlink !== 1 || launcherStat.uid !== process.getuid?.())
-        throw Error('Owned launcher type/identity differs');
-    const launcher = manifest.bootstrap.find((a: {
-        path: string;
-        kind: string;
-    }) => a.path === 'launcher' && a.kind === 'file');
-    if (!launcher || (launcherStat.mode & 0o777) !== launcher.mode || hash(await fs.readFile(path.join(root, 'gitjig'))) !== launcher.sha256)
-        throw Error('Owned launcher differs');
+    const runtime = await fs.realpath(process.execPath);
+    const bootstrap = await inventoryTree(path.join(root, 'bootstrap'));
     if (JSON.stringify(bootstrap) !== JSON.stringify(manifest.bootstrap))
         throw Error('Installed bootstrap assets missing or changed');
-    if (await fs.realpath(process.execPath) !== path.join(root, 'bootstrap/node') || hash(await fs.readFile(process.execPath)) !== manifest.platform.sha256)
+    const node = bootstrap.find(asset => asset.path === 'node');
+    if (runtime !== path.join(root, 'bootstrap/node') || node?.kind !== 'file' || node.sha256 !== manifest.platform.sha256)
         throw Error('Actual loaded Node differs from bound bootstrap');
+    const launcherPath = path.join(root, 'gitjig'), launcherStat = await fs.lstat(launcherPath);
+    if (!launcherStat.isFile() || launcherStat.isSymbolicLink() || launcherStat.nlink !== 1 || launcherStat.uid !== process.getuid?.())
+        throw Error('Owned launcher type/identity differs');
+    const launcher = bootstrap.find(asset => asset.path === 'launcher');
+    if (launcher?.kind !== 'file' || (launcherStat.mode & 0o777) !== launcher.mode || launcherStat.size !== launcher.bytes ||
+        hash(await readPrivateBytes(launcherPath, launcher.bytes)) !== launcher.sha256)
+        throw Error('Owned launcher differs');
     let activation: unknown = null;
     try {
         activation = await readPrivateJson(path.join(root, 'activation.json'), maxMetadataBytes);

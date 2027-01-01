@@ -1,13 +1,75 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import {world,ledger} from '../controller/local-check-fixture.mjs';
 import {localCommands} from '../../dist/ui/local-commands.js';
+import {workCommands} from '../../dist/ui/work-commands.js';
+import {HostCommands} from '../../dist/ui/host-commands.js';
+import {uiText} from '../../dist/ui/i18n.js';
 async function setup(t,options){const f=await world(t,options);return {...f,source:f.c.createConversation({projectId:'p'}).conversationId};}
 function command(f,choices,inputs=[],extra={}){const shown=[],notices=[],ui=localCommands({controller:f.c,isCurrent:()=>true,choose:async(title,rows)=>{const next=choices.shift();if(typeof next==='function')return next(title,rows);if(next===undefined)return;const found=rows.find(r=>r.startsWith(next));assert.ok(found,'Missing '+next+' in '+JSON.stringify(rows));return found;},input:async(title,value,description)=>{const next=inputs.shift();return typeof next==='function'?next(title,value,description):next;},show:async(title,text,primary)=>{shown.push({title,text});await primary?.run();},notice:text=>notices.push(text),...extra});return {ui,shown,notices,run:()=>ui.commands[0].run('',f.source)};}
 const first=(_t,rows)=>rows[0];
 const details=text=>JSON.parse(text.split('\n\nOriginal observation · details\n')[1]);
+for (const mode of ['saved only', 'damaged settings', 'damaged without active runtime', 'root replaced', 'offline']) test(
+    'local rules inspection distinguishes configuration, active checks and the original tree · ' + mode, async t => {
+        const active = mode !== 'saved only' && mode !== 'damaged without active runtime';
+        const damaged = mode.startsWith('damaged');
+        const f = await setup(t, {runtime: active});
+        const policy = await f.c.setProjectProtection({
+            projectId: 'p', expectedRevision: 0, protectedPaths: mode === 'offline' ? [] : ['source.txt'],
+        });
+        const file = path.join(f.home, 'config', 'startup.json');
+        await fs.mkdir(path.dirname(file), {recursive: true, mode: 0o700});
+        const saved = damaged ? '{broken-private-configuration' : JSON.stringify({
+            version: 1, runtime: {dockerBinary: '/usr/bin/false', dockerContext: 'SAVED_ONLY', image: 'sha256:' + '1'.repeat(64)},
+        });
+        await fs.writeFile(file, saved, {mode: 0o600});
+        if (mode === 'offline') await fs.rename(f.project, f.project + '-offline');
+        const entry = 'Inspect capture and protection';
+        const before = ledger(f.c), original = f.c.inspectConversation(f.source);
+        const h = command(f, [async (_title, rows) => {
+            assert.ok(rows.includes(entry), rows.join(', '));
+            assert.equal(rows.includes('Run new isolated check'), mode !== 'offline');
+            if (mode === 'root replaced') {
+                await fs.rename(f.project, f.project + '-original');
+                await fs.mkdir(f.project);
+            }
+            return entry;
+        }, (_title, rows) => {
+            assert.equal(rows.includes('Run new isolated check'), !['offline', 'root replaced'].includes(mode));
+            return 'Close';
+        }]);
+        try { await h.run(); } finally { await h.ui.close(); }
+        assert.equal(h.shown.length, 1);
+        const text = h.shown[0].text;
+        assert.match(text, /Enforcement unverified/);
+        assert.match(text, /Capture limits/);
+        assert.ok(text.includes(policy.hash));
+        assert.match(text, mode === 'offline' ? /Protection revision 1 · paths 0/ : /"source\.txt"/);
+        assert.equal(text.includes('NO_ENGINE'), active);
+        assert.equal(text.includes('SAVED_ONLY'), !damaged);
+        assert.ok(!text.includes('broken-private-configuration'));
+        if (damaged) {
+            assert.match(text, /Saved runtime unavailable/);
+            assert.ok(text.includes('/setup inspect'));
+            assert.ok(!text.includes('/setup runtime'));
+            assert.equal(text.includes('Check needs preflight'), active);
+        } else if (mode === 'saved only') {
+            assert.match(text, /No active runtime/);
+            assert.doesNotMatch(text, /Check needs preflight/);
+        } else {
+            assert.match(text, /Project folder unavailable/);
+            assert.doesNotMatch(text, /Check needs preflight/);
+        }
+        assert.equal(await fs.readFile(file, 'utf8'), saved);
+        assert.deepEqual(f.c.inspectProjectProtection('p'), policy);
+        assert.deepEqual(f.c.inspectConversation(f.source), original);
+        assert.equal(ledger(f.c), before);
+    });
+
 test('new owner check previews exact project/command/cwd/active runtime/finite allowance and preserves original admitted failure',async t=>{
- const f=await setup(t),h=command(f,['Run new isolated check','/scratch','Run new independent check','Return to local tools','Close'],['node check.cjs']);await h.run();const checks=f.c.listLocalChecks('p').checks;assert.equal(checks.length,1);const view=f.c.inspectLocalCheck(checks[0].workId),review=details(h.shown.find(s=>s.title.startsWith('Review new')).text);assert.equal(review.projectId,'p');assert.equal(review.command,'node check.cjs');assert.equal(review.cwd,'/scratch');assert.equal(review.executionAllowance,8);assert.equal(review.nextAttemptRuntime.dockerContext,'NO_ENGINE');assert.equal(view.allowance.execution.consumed,1);assert.equal(view.result.status,'unavailable');assert.equal(view.cwd,'scratch');assert.ok(h.notices.some(n=>n.includes(view.workId)));assert.equal(f.c.store.one('SELECT COUNT(*) AS n FROM role_launches').n,0);await h.ui.close();
+ const f=await setup(t),h=command(f,['Run new isolated check','/scratch','Run new independent check','Return to local tools','Close'],['node check.cjs']);await h.run();const checks=f.c.listLocalChecks('p').checks;assert.equal(checks.length,1);const view=f.c.inspectLocalCheck(checks[0].workId),review=details(h.shown.find(s=>s.title.startsWith('Review new')).text);assert.equal(review.projectId,'p');assert.equal(review.command,'node check.cjs');assert.equal(review.cwd,'/scratch');assert.equal(review.executionAllowance,Number(process.env.GITJIG_WORK_EXECUTION_LIMIT ?? 8192));assert.equal(review.nextAttemptRuntime.dockerContext,'NO_ENGINE');assert.equal(view.allowance.execution.consumed,1);assert.equal(view.result.status,'unavailable');assert.equal(view.cwd,'scratch');assert.ok(h.notices.some(n=>n.includes(view.workId)));assert.equal(f.c.store.one('SELECT COUNT(*) AS n FROM role_launches').n,0);await h.ui.close();
 });
 test('missing active runtime, cancelled command/cwd and Back review create no work or allowance',async t=>{
  const noRuntime=await setup(t,{runtime:false}),h=command(noRuntime,['Run new isolated check','Close']);await h.run();assert.match(h.shown[0].title,/Local check needs an execution runtime/);assert.equal(noRuntime.c.listLocalChecks('p').checks.length,0);await h.ui.close();
@@ -52,8 +114,33 @@ test('opening confirmation from a stale runtime review refuses before confirmati
 test('retained list and original detail remain reads with drafts, original result/runtime and budgets unchanged',async t=>{
  const f=await setup(t),r=await f.c.runLocalCheck({projectId:'p',command:'original'});f.c.setDraft({conversationId:f.source,expectedRevision:0,text:'한국어 retained draft'});const before=ledger(f.c),h=command(f,['Retained local checks',first,'Inspect original','Back','Back','Close']);await h.run();assert.equal(ledger(f.c),before);assert.equal(f.c.inspectConversation(f.source).draft.text,'한국어 retained draft');const detail=details(h.shown[0].text);assert.equal(detail.workId,r.workId);assert.equal(detail.command,'original');assert.equal(detail.allowance.execution.consumed,1);assert.equal(detail.latestRun.runtime.dockerContext,'NO_ENGINE');await h.ui.close();
 });
+test('retained checks distinguish an earlier protection revision and require a fresh confirmation', async t => {
+    const f = await setup(t);
+    const original = await f.c.runLocalCheck({projectId:'p', command:'original'});
+    await f.c.setProjectProtection({projectId:'p', expectedRevision:0, protectedPaths:['source.txt']});
+    const before = ledger(f.c);
+    const historical = (title, rows) => {
+        assert.match(title, /protection.*0.*1/i);
+        assert.ok(!rows.some(row => /correspondence|commit candidate/i.test(row)));
+        return rows.find(row => row.startsWith('Inspect original result'));
+    };
+    const h = command(f, ['Retained local checks',first,historical,'Inspect original check','Resume original check',
+        'Back without resuming','Resume original check', () => {
+            assert.equal(ledger(f.c), before);
+            return 'Resume original command';
+        },'Return to local tools','Close']);
+    await h.run();
+    for (const observation of h.shown.slice(0,3)) assert.match(observation.text, /protection.*0.*1/i);
+    assert.match(h.shown[0].text, /CONTROLLED_NO_PRODUCER/);
+    const current = f.c.inspectLocalCheck(original.workId);
+    assert.equal(current.allowance.execution.consumed, 2);
+    assert.notEqual(current.latestRun.runId, original.runId);
+    assert.equal(current.protectionChange, undefined);
+    await h.ui.close();
+});
+
 test('explicit original resume retains work and finite spend while disclosing previous versus next active runtime',async t=>{
- const f=await setup(t),r=await f.c.runLocalCheck({projectId:'p',command:'original',cwd:'scratch'});f.c.options.runtimeProfile={...f.c.options.runtimeProfile,image:'sha256:'+'1'.repeat(64)};const h=command(f,['Retained local checks',first,'Resume original check','Resume original command','Return to local tools','Close']);await h.run();const review=details(h.shown.find(s=>s.title.startsWith('Review original')).text),current=f.c.inspectLocalCheck(r.workId);assert.equal(review.workId,r.workId);assert.equal(review.cwd,'/scratch');assert.notEqual(review.previousRuntime.image,review.nextAttemptRuntime.image);assert.equal(current.allowance.execution.consumed,2);assert.equal(current.allowance.execution.limit,8);assert.equal(f.c.listLocalChecks('p').checks.length,1);await h.ui.close();
+ const f=await setup(t),r=await f.c.runLocalCheck({projectId:'p',command:'original',cwd:'scratch'});f.c.options.runtimeProfile={...f.c.options.runtimeProfile,image:'sha256:'+'1'.repeat(64)};const h=command(f,['Retained local checks',first,'Resume original check','Resume original command','Return to local tools','Close']);await h.run();const review=details(h.shown.find(s=>s.title.startsWith('Review original')).text),current=f.c.inspectLocalCheck(r.workId);assert.equal(review.workId,r.workId);assert.equal(review.cwd,'/scratch');assert.notEqual(review.previousRuntime.image,review.nextAttemptRuntime.image);assert.equal(current.allowance.execution.consumed,2);assert.equal(current.allowance.execution.limit,Number(process.env.GITJIG_WORK_EXECUTION_LIMIT ?? 8192));assert.equal(f.c.listLocalChecks('p').checks.length,1);await h.ui.close();
 });
 test('cancelling while an original local check validates its predecessor admits no new attempt',{timeout:5000},async t=>{
  const f=await setup(t),result=await f.c.runLocalCheck({projectId:'p',command:'original'}),before=ledger(f.c);
@@ -161,6 +248,129 @@ test('retained local check recovery forwards its exact original work without adm
  const f=await setup(t),first=command(f,['Run new isolated check','/work','Run new independent check','Return to local tools','Close'],['node check.cjs']);await first.run();await first.ui.close();const id=f.c.listLocalChecks('p').checks[0].workId,before=ledger(f.c);
  const h=command(f,['Retained local checks',(_title,rows)=>rows.find(row=>row.includes(id)),'Open original work recovery'],[],{execute:async command=>{assert.equal(command,'/work '+id);return 'started';}});
  assert.equal(await h.run(),'started');await h.ui.close();assert.equal(ledger(f.c),before);
+});
+
+for (const held of [false,true]) test('spent local work keeps the check accessible and leads to the guarded allowance action · held='+held, async t=>{
+ const {c,source}=await setup(t);
+ const {workId}=await c.runLocalCheck({projectId:'p',command:'original check'});
+ c.store.run("UPDATE budgets SET lim=consumed+?,reserved=? WHERE lineage=? AND kind='execution'",+held,+held,workId);
+ const before=ledger(c), inputs=['2','Allow two more local checks'];
+ const extend='Extend shared execution allowance', open='Open retained local check';
+ let opened=0, reviewed=0, confirmed=false;
+ const host={
+  controller:c,isCurrent:target=>target===source,notice(){},activate:async()=>assert.fail('Unexpected switch'),
+  input:async()=>inputs.shift(),
+  choose:async(title,rows)=>{
+   if(title.startsWith('Extend execution')){
+    assert.deepEqual(rows,['Cancel','Add 2 execution units']);
+    assert.equal(ledger(c),before);
+    confirmed=true;
+    return rows[1];
+   }
+   assert.ok(title.includes(workId));
+   assert.equal(rows[0],'Back');
+   assert.ok(rows.includes(open));
+   if(held){
+    assert.equal(rows[1],'Inspect allowance hold details');
+    assert.ok(!rows.includes(extend));
+    return rows[0];
+   }
+   if(!confirmed){
+    assert.equal(rows[1],extend);
+    return extend;
+   }
+   assert.equal(rows[1],open);
+   return opened ? rows[0] : open;
+  },
+  show:async(title,text,primary)=>{
+   assert.ok(title.startsWith('Review shared allowance change'));
+   reviewed++;
+   await primary.run();
+  },
+  execute:async(action,target,context)=>{
+   assert.equal(action,'/local');
+   assert.deepEqual(context.localCheckFromWork,{workId,projectId:'p'});
+   opened++;
+   return 'cancelled';
+  }
+ };
+ const registry=new HostCommands(workCommands(host));
+ await registry.execute('/work '+workId,source);
+ if(held){
+  assert.equal(ledger(c),before);
+  assert.equal(reviewed,0);
+ }else{
+  assert.equal(opened,1);
+  assert.equal(reviewed,1);
+  assert.deepEqual(c.inspectLocalCheck(workId).allowance.execution,{consumed:1,reserved:0,limit:3});
+  assert.equal(c.inspectWork(workId).runs.length,1);
+ }
+});
+
+for (const mode of ['output','missing source','other project','unbound','retry']) test('work recovery opens only the selected local check · '+mode, async t => {
+ const f = await setup(t), {c} = f;
+ const first = await c.runLocalCheck({projectId:'p',command:'original check',cwd:'scratch'});
+ const second = await c.runLocalCheck({projectId:'p',command:'later check'});
+ const id = first.workId, before = ledger(c);
+ const source = mode === 'other project' ? c.createConversation({projectId:'q'}).conversationId
+  : mode === 'unbound' ? c.createConversation().conversationId : f.source;
+ const local = source === f.source, draft = 'Keep separate work';
+ c.setDraft({conversationId:source,expectedRevision:0,text:draft});
+ if (mode === 'missing source') {
+  await fs.rename(f.project,f.project+'-moved');
+  c.options.runtimeProfile = undefined;
+ }
+ c.listLocalChecks = () => assert.fail('An exact work ID must not reopen the paged list');
+ let menus = 0, checks = 0;
+ const workLabel = 'Open retained local check';
+ const host = {
+  controller:c, isCurrent:target=>target === source, notice(){}, input:async()=>assert.fail('No command input'),
+  activate:async()=>assert.fail('No conversation switch'),
+  choose:async (title,rows) => {
+   assert.ok(title.includes(id),title);
+   menus++;
+   if (!local) {
+    assert.ok(title.includes('/project p'),title);
+    assert.ok(!rows.includes(workLabel));
+    return rows[0];
+   }
+   assert.equal(rows[1],workLabel);
+   return rows[menus === 1 ? 1 : 0];
+  },
+  chooseItems:async (title,rows) => {
+   if (title === 'Explicit original-check action') {
+    assert.deepEqual(rows.map(row=>row.value),['back','resume']);
+    return 'resume';
+   }
+   assert.ok(title.includes(id) && !title.includes(second.workId),title);
+   assert.ok(!rows.some(row=>row.value === 'work'),'Back returns to this work without nesting another menu');
+   if (mode === 'missing source') assert.ok(!rows.some(row=>row.value === 'resume'));
+   return checks++ === 0 ? mode === 'retry' ? 'resume' : 'output' : 'back';
+  },
+  show:async (title,text,primary) => {
+   if (mode === 'retry') {
+    if (title === 'Review original local check continuation') await primary.run();
+    return;
+   }
+   assert.equal(title,uiText('en','localCheck.history.outputTitle'));
+   assert.deepEqual(details(text),first);
+  },
+  execute:(action,target,context)=>registry.execute(action,target,context),
+ };
+ const ui = localCommands(host), registry = new HostCommands([...workCommands(host),...ui.commands]);
+ t.after(()=>ui.close());
+ await registry.execute('/work '+id,source);
+ assert.equal(menus,local ? 2 : 1);
+ assert.equal(checks,local ? mode === 'retry' ? 1 : 2 : 0);
+ assert.equal(c.inspectConversation(source).draft.text,draft);
+ if (mode === 'retry') {
+  const recorded = c.inspectLocalCheck(id);
+  assert.equal(recorded.command,'original check');
+  assert.equal(recorded.cwd,'scratch');
+  assert.equal(recorded.allowance.execution.consumed,2);
+  assert.equal(c.inspectLocalCheck(second.workId).allowance.execution.consumed,1);
+  assert.equal(c.store.one('SELECT COUNT(*) n FROM works').n,2);
+ } else assert.equal(ledger(c),before);
 });
 
 test('retained result output uses its original run command and remains readable without execution',async t=>{

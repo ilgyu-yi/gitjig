@@ -1,14 +1,16 @@
 import http from 'node:http';
 export const configurationTarget={host:'github.com',repositoryId:9,repositoryNodeId:'R9',owner:'owner',repository:'repo',actorUserId:7,visibility:'public'};
 export const configurationProfile=()=>({version:'owner-profile/v1',ruleset:{name:'team-default',enforcement:'active',include:['refs/heads/main'],exclude:[],nonFastForward:true,deletion:true,bypassUsers:[]},mergeMethods:{rebase:true}});
-export async function configurationServer(){
+export async function configurationServer({actor=()=>({id:7,type:'User',login:'owner'}),head=()=>'b'.repeat(40),effective,denyRead}={}){
  const requests=[],rules=new Map(),sockets=new Set();let hold=null,drop=false,patchRefused=false,detailFailure=false;
  const repo={id:9,node_id:'R9',full_name:'owner/repo',url:'https://api.github.com/repos/owner/repo',owner:{id:7,type:'User',login:'owner'},private:false,visibility:'public',permissions:{admin:true},archived:false,disabled:false,allow_merge_commit:true,allow_squash_merge:true,allow_rebase_merge:false,description:'unrelated-preserved',default_branch:'main',fork:false,has_issues:true};
  const foreign={id:99,node_id:'RS99',name:'other-owner-rule',source:'owner/repo',source_type:'Repository',target:'branch',enforcement:'active',conditions:{ref_name:{include:['refs/heads/release'],exclude:[]}},rules:[{type:'deletion'}],bypass_actors:[],current_user_can_bypass:'never'};rules.set(99,foreign);
  const server=http.createServer(async(req,res)=>{const parts=[];for await(const p of req)parts.push(p);const bytes=Buffer.concat(parts);requests.push({method:req.method,path:req.url,bytes,auth:req.headers.authorization});res.setHeader('content-type','application/json');res.setHeader('x-oauth-scopes',req.headers.authorization==='Bearer fixture-original'?'repo':'');const send=(data,status=200)=>{res.statusCode=status;res.end(JSON.stringify(data));};if(hold&&req.url===hold.path&&(!hold.method||req.method===hold.method)){const h=hold;hold=null;h.enter();await h.barrier;}
+ if(denyRead?.(req.url))return send({message:'unavailable to this fixture'},403);
  if(req.url==='/graphql'){const ref={__typename:'Ref',id:'REF-main',name:'main',prefix:'refs/heads/',target:{__typename:'Commit',oid:'b'.repeat(40)}};return send({data:{repository:{__typename:'Repository',id:'R9',nameWithOwner:'owner/repo',ref,branchProtectionRules:{nodes:[],totalCount:0,pageInfo:{hasNextPage:false,endCursor:null}}}}});}
- if(req.url==='/repos/owner/repo/git/ref/heads/main')return send({ref:'refs/heads/main',node_id:'REF-main',url:'https://api.github.com/repos/owner/repo/git/refs/heads/main',object:{type:'commit',sha:'b'.repeat(40)}});
- if(req.url==='/user')return send({id:7,type:'User',login:'owner'});
+ if(req.url==='/repos/owner/repo/git/ref/heads/main')return send({ref:'refs/heads/main',node_id:'REF-main',url:'https://api.github.com/repos/owner/repo/git/refs/heads/main',object:{type:'commit',sha:head()}});
+ if(effective&&req.url.startsWith('/repos/owner/repo/rules/branches/'))return effective(req,res,send);
+ if(req.url==='/user')return send(actor());
  if(req.url==='/repos/owner/repo'&&req.method==='GET')return send(repo);
  if(req.url==='/repos/owner/repo'&&req.method==='PATCH'){if(patchRefused)return send({message:'fixture selected PATCH refusal'},422);Object.assign(repo,JSON.parse(bytes));if(drop)return req.socket.destroy();return send(repo);}
  if(req.url.startsWith('/repos/owner/repo/rulesets?'))return send([...rules.values()]);

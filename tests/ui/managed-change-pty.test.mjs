@@ -90,13 +90,20 @@ test('Korean terminal describes a held original account repair and preserves the
     f.pass();
 });
 
-test('retained managed work points to a separate new project conversation and capture review', {timeout:14000}, async t=>{
+for(const route of ['empty editor','copy draft','plain request','another project'])test('retained managed work opens a separate project review · '+route, {timeout:14000}, async t=>{
     const f=await managedWorld(t);
+    const elsewhere=route==='another project',projectId=elsewhere?'Q':'P';
+    const folder=path.join(f.root,elsewhere?'delivery':'project');
+    if(elsewhere){
+        await fs.mkdir(folder);
+        await f.c.registerProject({id:projectId,sourceRoot:folder});
+    }
     const choice=f.c.getConversationModelChoice(f.cid);
     const baseline={...await f.models.baseline('P',choice),source:{kind:'conversation',conversationId:f.cid,choiceRevision:choice.revision}};
     const {workId}=await f.c.startConversationChange({conversationId:f.cid,expectedGeneration:0,
         expectedModelRevision:choice.revision,projectId:'P',request:'Original managed request',applicationModelBaseline:baseline});
-    const draft='/change start Review the next independent request';
+    const plain=route==='plain request',copy=route!=='empty editor';
+    const draft=plain?'Review the next independent request\nPreserve 한글 and check @notes.txt':'/change start Review the next independent request · 한글';
     const oldView=f.c.inspectConversation(f.cid);
     f.c.setDraft({conversationId:f.cid,expectedRevision:oldView.draft.revision,text:draft});
     const database=path.join(f.home,'state/controller.sqlite');
@@ -105,22 +112,49 @@ test('retained managed work points to a separate new project conversation and ca
         {sql:'SELECT COUNT(*) FROM runs',rows:[[1]]},
     ];
     const newProject=[...originalWork,{
-        sql:'SELECT project FROM conversations JOIN interaction_view ON conversations.id=selected WHERE conversations.id!=?',params:[f.cid],rows:[['P']],
+        sql:'SELECT project FROM conversations JOIN interaction_view ON conversations.id=selected WHERE conversations.id!=?',params:[f.cid],rows:[[projectId]],
     }];
     await f.c.close();
     const file=path.join(f.root,'managed-next-change.json');
-    const sourceSummary='Snapshot source: '+JSON.stringify(path.join(f.root,'project'));
+    const sourceSummary='Snapshot source: '+JSON.stringify(folder);
+    const openChange=[
+        {wait:'Gitjig commands · search',send:'/change'},
+        {wait:'→ /change —',send:'\r'},
+        {wait:'Start a new managed change',send:'Start a new\r'},
+    ];
+    const editor=draft.split('\n')[0],copyAction=plain?'Copy request draft':'Copy change draft';
+    const transfer=[
+        {wait:'Copy draft to another project',assertDraft:draft,send:'Copy draft to another project\r'},
+        {wait:'Q ·',assertDraft:draft,send:'Q ·\r'},
+    ];
     const steps=[
-        {wait:draft,expectedSelected:f.cid,assertDraft:draft,send:'\r'},
-        {wait:'For new work, open /new project',queries:originalWork,expectedSelected:f.cid,assertDraft:draft,send:'\x15/new project\x1b\r'},
-        {wait:'Model: future',queries:newProject,assertDraft:'',send:draft+'\x1b\r'},
+        {wait:editor,expectedSelected:f.cid,assertDraft:draft,send:plain?'\x07/':'\r'},
+        ...plain?openChange:[],
+        ...copy ? [
+            {wait:'and choose '+copyAction,queries:originalWork,expectedSelected:f.cid,assertDraft:draft,send:'\x07n'},
+            ...elsewhere?[...transfer,{wait:'Copy text and open',assertDraft:draft,send:'\x1b'}]:
+                [{wait:copyAction+' · P',assertDraft:draft,send:'\x1b'}],
+            {wait:'Model: original',frame:{editorFocused:true,selected:f.cid,draft},
+                queries:[...originalWork,{sql:'SELECT COUNT(*) FROM conversations',rows:[[2]]}],expectedSelected:f.cid,assertDraft:draft,send:'\x07n'},
+            ...elsewhere?[...transfer,{wait:'Copy text and open',assertDraft:draft,send:'\r'}]:
+                [{wait:copyAction+' · P',assertDraft:draft,send:copyAction+'\r'}],
+            {wait:'Draft copied to a new conversation in '+projectId,queries:[...newProject,
+                {sql:'SELECT draft FROM conversation_views WHERE conversation=?',params:[f.cid],rows:[[draft]]}],
+                assertDraft:draft,send:plain?'\x07/':'\r'},
+            ...plain?[...openChange,{wait:'Use current draft as the owner request',assertDraft:draft,send:'\r'}]:[],
+        ] : [
+            {wait:'For new work, open /new project',queries:originalWork,expectedSelected:f.cid,assertDraft:draft,send:'\x15/new project\x1b\r'},
+            {wait:'Model: future',queries:newProject,assertDraft:'',send:draft+'\x1b\r'},
+        ],
         {wait:sourceSummary,queries:newProject,send:'\x1b'},
         {wait:'INPUT · ',queries:[...newProject,{sql:'SELECT resource FROM conversation_state JOIN interaction_view ON conversation=selected',rows:[['IDLE']]}],send:'\x07q'},
     ];
+    const observation=file+'.observation';
     const command=[process.execPath,...nodePreloads(),'--import',path.resolve('tests/ui/readiness-no-execution.mjs'),
+        '--import',path.resolve('tests/ui/inspection-pty-observer.mjs'),
         process.env.GITJIG_TEST_CLI_ENTRY??path.resolve('dist/cli/entry.js'),'conversation','ui','--home',f.home,'--conversation',f.cid];
-    await fs.writeFile(file,JSON.stringify({command,env:{...process.env,HOME:f.root,GITJIG_HOME:f.home,TMPDIR:f.root,
-        LC_ALL:'C',LANG:'C',TERM:'xterm-256color',NODE_OPTIONS:'',NODE_PATH:''},steps,database,output:file+'.terminal',timeoutSeconds:9,
+    await fs.writeFile(file,JSON.stringify({command,observation,env:{...process.env,HOME:f.root,GITJIG_HOME:f.home,TMPDIR:f.root,
+        LC_ALL:'C',LANG:'C',TERM:'xterm-256color',NODE_OPTIONS:'',NODE_PATH:'',GITJIG_RESULT_OBSERVATION:observation},steps,database,output:file+'.terminal',timeoutSeconds:9,
         columns:Math.max(140,sourceSummary.length+4),expectedInputs:0}));
     const result=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:11000})).stdout);
     assert.equal(result.exitCode,0);
@@ -232,7 +266,7 @@ test('ordinary request to a missing project explains the source before runtime s
 });
 
 async function terminal(f,name,steps,fail=false,failAdmission=false,holdBeforeCapture=false,gateStartReads=false){
- const file=path.join(f.root,name+'.json'),cfg={home:f.home,cid:f.cid,receipt:file+'.receipt',release:file+'.release',fail,failAdmission,holdBeforeCapture};
+ const file=path.join(f.root,name+'.json'),cfg={home:f.home,cid:f.cid,receipt:file+'.receipt',release:file+'.release',fail,failAdmission,holdBeforeCapture,uiArgs:f.uiArgs};
  const observation=file+'.observation', observe=gateStartReads||steps.some(step=>step.frame), preloads=[
   ...(process.env.GITJIG_UI_MODULE_GUARD?['--import',process.env.GITJIG_UI_MODULE_GUARD]:[]),
   ...(gateStartReads?['--import','./tests/ui/managed-start-reads.mjs']:[]),
@@ -257,6 +291,45 @@ for(const locale of ['en','ko'])for(const historical of [false,true])test('C193 
   {wait:modelLine,send:'\x07q'},
  ]);
  assert.equal(result.receipt.calls,0,'Inspecting a diagnostic cannot retry execution');const db=new DatabaseSync(path.join(f.home,'state/controller.sqlite'),{readOnly:true});try{assert.equal(db.prepare('SELECT data FROM change_state WHERE work=?').get(id).data,original);}finally{db.close();}f.pass();
+});
+
+for (const draft of ['', 'Keep this follow-up']) test('standalone resume after pane reclamation · '+(draft?'new draft':'navigation'), {timeout:15000}, async t => {
+ const f=await managedWorld(t),choice=f.c.getConversationModelChoice(f.cid);
+ const {workId}=await f.c.beginChange({projectId:'P',request:'Standalone change',applicationModelBaseline:await f.models.baseline('P',choice)});
+ await f.c.close();
+ const command='/change resume '+workId,notice='Inspect this work with /result '+workId;
+ const file=path.join(f.root,'standalone.json');
+ const status=active=>[{path:file+'.receipt',value:JSON.stringify({calls:1,active,settled:!active,accountsClosed:false})}];
+ const back={wait:'Search: name, ID or project',send:f.cid+'\r'};
+ const steps=[
+  {wait:'Model: original',send:command+'\x1b\r'},
+  {wait:'Open resume confirmation',send:'\r'},
+  {wait:'Resume this original work',send:'Resume this original work\r'},
+  {wait:'',waitFiles:status(true),assertDraft:command,send:'\x15'+(draft?draft+'\x07c':'/resume '+f.other+'\x1b\r')},
+  ...(draft?[{wait:'Search: name, ID or project',send:f.other+'\r'}]:[]),
+  {wait:'Model: future',expectedSelected:f.other,releaseFile:file+'.release',send:'\x07c'},
+  {...back,waitFiles:status(false)},
+  {wait:draft||notice,assertDraft:draft,expectedSelected:f.cid,queries:[
+   {sql:'SELECT work FROM conversation_state WHERE conversation=?',params:[f.cid],rows:[[null]]},
+  ],send:draft?'\x07q':'\x07c'},
+ ];
+ const returnIndex=steps.length-2;
+ if(!draft)steps.push(
+  {wait:'Search: name, ID or project',send:f.other+'\r'},
+  {wait:'Model: future',send:'/change cancel '+workId+'\x1b\r'},
+  {wait:'Open cancellation confirmation',send:'\r'},
+  {wait:'Cancel this work and its delegated executions',send:'Cancel this work and its delegated executions\r'},
+  {wait:'Cancellation recorded',frame:{selected:f.other,contains:['Cancellation recorded']},send:'\x07c'},back,
+  {wait:'Model: original',assertDraft:'',frame:{selected:f.cid,editorFocused:true,contains:['Model: original'],excludes:['Inspect this work with /result']},
+   queries:[{sql:'SELECT state FROM works WHERE id=?',params:[workId],rows:[['CANCELLED']]}],send:'\x07q'},
+ );
+ const actual=await terminal({...f,uiArgs:['--completed-view-limit','0']},'standalone',steps);
+ const {actionOutputOffsets}=JSON.parse(await fs.readFile(actual.file+'.terminal.progress.json','utf8'));
+ const bytes=await fs.readFile(actual.file+'.terminal');
+ assert.ok(!bytes.subarray(0,actionOutputOffsets[returnIndex]).includes(notice));
+ if(draft)assert.ok(!bytes.includes(notice));
+ else assert.ok(!bytes.subarray(actionOutputOffsets[steps.length-2]).includes(notice));
+ f.pass();
 });
 
 test('result and work show the same owned live operation over a retained blocker', {timeout:20000}, async t => {
@@ -425,6 +498,38 @@ test('source terminal applies a missing runtime and returns to the exact managed
  f.pass();
 });
 
+test('Korean resume opens the original conversation before switching project and reviewing, preserving both drafts', {timeout:16000}, async t => {
+ const f = await managedWorld(t), {c,cid,other} = f, choice = c.getConversationModelChoice(cid);
+ const baseline = {...await f.models.baseline('P',choice),source:{kind:'conversation',conversationId:cid,choiceRevision:choice.revision}};
+ const {workId} = await c.startConversationChange({conversationId:cid,expectedGeneration:0,expectedModelRevision:choice.revision,
+  projectId:'P',request:'Original cross-project request',applicationModelBaseline:baseline});
+ await c.cancelWork({workId});
+ await c.registerProject({id:'Q',sourceRoot:await fs.mkdtemp(path.join(f.root,'other-'))});
+ await c.changeConversationProject({conversationId:cid,expectedGeneration:c.inspectConversation(cid).generation,projectId:'Q'});
+ const draft = '원래 대화의 메모', command = '/change resume '+workId;
+ for (const [conversationId,text] of [[cid,draft],[other,command]]) {
+  c.setDraft({conversationId,expectedRevision:0,text});
+  c.setConversationLanguage({conversationId,expectedGeneration:c.inspectConversation(conversationId).generation,expectedRevision:0,replyLanguage:'ko'});
+ }
+ const frozen = ['works','budgets','runs','conversation_inputs'].map(table => ({sql:'SELECT * FROM '+table+' ORDER BY rowid',
+  rows:c.store.all('SELECT * FROM '+table+' ORDER BY rowid').map(Object.values)}));
+ await c.close();
+ const step = (selected,project,wait,send) => ({wait,send,expectedSelected:selected,assertDraft:selected === cid ? draft : command,
+  queries:[...frozen,{sql:'SELECT project FROM conversations WHERE id=?',params:[cid],rows:[[project]]},
+   {sql:'SELECT draft FROM conversation_views WHERE conversation=?',params:[other],rows:[[command]]}]});
+ const open = uiText('ko','change.openProjectReview'), select = uiText('ko','change.selectOriginalProject',{project:'P'});
+ const result = await terminal({...f,cid:other},'review-original-project',[
+  step(other,'Q',command,'\x1b\r'),
+  step(other,'Q',open,open+'\r'),
+  step(cid,'Q',select,select+'\r'),
+  step(cid,'P',uiText('ko','change.openResumeConfirmation'),'\x1b'),
+  step(cid,'P',draft,'\x07q'),
+ ]);
+ assert.equal(result.receipt.calls,0);
+ assert.ok(result.output.includes('Original cross-project request'));
+ f.pass();
+});
+
 test('source terminal repairs runtime, preserves its ledger on Back and explicitly resumes the original work',{timeout:16000},async t=>{
  const f=await managedWorld(t),request='Original managed request 한국어',choice=f.c.getConversationModelChoice(f.cid);
  const baseline={...await f.models.baseline('P',choice),source:{kind:'conversation',conversationId:f.cid,choiceRevision:choice.revision}};
@@ -513,6 +618,38 @@ test('source CLI admission failure preserves the exact command request and creat
  const actual=await terminal(f,'admission',steps,false,true);assert.deepEqual(actual.receipt,{calls:0,active:false,settled:false,accountsClosed:true});f.pass();
 });
 
+test('a failed managed admission restores only the separate request on the original conversation', {timeout:14000}, async t => {
+    const f = await managedWorld(t), draft = '/model managed-fixture/future', request = 'Keep exact labels 한국어';
+    f.c.setDraft({ conversationId: f.cid, expectedRevision: 0, text: draft });
+    await f.c.close();
+    const empty = ['works', 'runs', 'budgets', 'conversation_inputs'].map(table => ({ sql: 'SELECT COUNT(*) FROM ' + table, rows: [[0]] }));
+    const step = (wait, send, extra = {}) => ({ wait, send, queries: empty, assertDraft: draft, ...extra });
+    const start = [
+        step('Setup and next actions', 'More settings\r'),
+        step('More settings and details · current and saved configuration', 'Managed changes\r'),
+        step('Managed changes', 'Start a new\r')
+    ];
+    const steps = [
+        step('Model: original', '\x07t'), ...start,
+        step('Managed owner request', 'Write a request\r'),
+        step('task intent', request + '\r'),
+        step('Open start confirmation', '\r'),
+        step('Start managed work', '\x1b[B\r'),
+        step('CONTROLLED_ADMISSION_FAILURE', '\x07c'),
+        { wait: 'Search: name, ID or project', send: f.other + '\r' },
+        { wait: 'Model: future', assertDraft: '', expectedSelected: f.other, send: '\x07c' },
+        { wait: 'Search: name, ID or project', send: f.cid + '\r' },
+        step('Model: original', '\x07t'), ...start,
+        step('Write a request restores your text', 'Write a request\r'),
+        step('task intent', '\x1b', { frame: { contains: [request], draft, selected: f.cid } }),
+        step('More settings and details · current and saved configuration', 'Return to request\r'),
+        step('INPUT · ', '\x07q')
+    ];
+    const actual = await terminal(f, 'separate-request-rollback', steps, false, true);
+    assert.equal(actual.receipt.calls, 0);
+    f.pass();
+});
+
 // Menu invocation does not submit the retained editor text, even if it is a command.
 test('menu start preserves an unrelated slash draft after actual admission',{timeout:14000},async t=>{
  const f=await managedWorld(t),draft='/model managed-fixture/future',request='Separate menu owner request',correction=' after correction';f.c.setDraft({conversationId:f.cid,expectedRevision:0,text:draft});await f.c.close();
@@ -565,7 +702,9 @@ test('closing managed start review and confirmation returns to the separately wr
  assert.equal(actual.receipt.calls,0);
  f.pass();
 });
-for (const replaced of [true, false]) test('managed start recovers the written request when the folder is ' + (replaced ? 'replaced before confirmation' : 'removed at confirmation'), {timeout:14000}, async t => {
+for (const cut of ['removed while typing', 'replaced before confirmation', 'removed at confirmation'])
+test('managed start recovers the written request when the folder is ' + cut, {timeout:14000}, async t => {
+ const replaced = cut === 'replaced before confirmation';
  const f = await managedWorld(t), draft = '/model managed-fixture/future', request = 'Review this exact owner request';
  f.c.setDraft({conversationId:f.cid,expectedRevision:0,text:draft});
  await f.c.close();
@@ -582,11 +721,15 @@ for (const replaced of [true, false]) test('managed start recovers the written r
   step('More settings and details · current and saved configuration','Managed changes\r'),
   step('Managed changes','Start a new\r'),
   step('Managed owner request','Write a request\r'),
-  step('task intent',request+'\r'),
-  ...(replaced ? [
+  ...(cut === 'removed while typing' ? [
+   step('task intent',request,{releaseFile:moveRequest}),
+   step(request,'\r',{waitFiles:[{path:movedReceipt,value:'ready'}],frame:review}),
+  ] : replaced ? [
+   step('task intent',request+'\r'),
    step('Open start confirmation','',{frame:review,releaseFile:moveRequest,resize:{rows:36,columns:141}}),
    step('Open start confirmation','\r',{frame:review,waitFiles:[{path:movedReceipt,value:'ready'}]}),
   ] : [
+   step('task intent',request+'\r'),
    step('Open start confirmation','\r',{frame:review}),
    step('Back to task intent','',{releaseFile:moveRequest,resize:{rows:36,columns:141}}),
    step('Back to task intent','\x1b[B\r',{waitFiles:[{path:movedReceipt,value:'ready'}]}),
@@ -669,10 +812,10 @@ test('original terminal keeps elapsed preparation visible before a managed captu
 for (const {locale, model, review, confirmation, rules, capture, seconds, captured, allowance} of [
     {locale:'en',model:'Model: original',review:'Open start confirmation',confirmation:'Start managed work',
         rules:'Reading workflow rules',capture:'Capturing project snapshot',seconds:'s',captured:'Recorded task stage: source captured',
-        allowance:['New work allowance','Execution: 0 consumed + 0 reserved / 1000','Resolution: 0 consumed + 0 reserved / 1000']},
+        allowance:['New work allowance','Execution: 0 consumed + 0 reserved / 8192','Resolution: 0 consumed + 0 reserved / 8192']},
     {locale:'ko',model:'모델: original',review:'시작 확인 열기',confirmation:'관리형 작업 시작',
         rules:'작업 규칙 읽는 중',capture:'프로젝트 스냅샷 만드는 중',seconds:'초',captured:'기록된 작업 단계: 소스 캡처됨',
-        allowance:['새 작업 한도','실행: 0회 사용 + 0회 예약 / 1000회','해결: 0회 사용 + 0회 예약 / 1000회']},
+        allowance:['새 작업 한도','실행: 0회 사용 + 0회 예약 / 8192회','해결: 0회 사용 + 0회 예약 / 8192회']},
 ]) test(`original terminal in ${locale} shows one clock across actual rules and snapshot reads`,{timeout:12000},async t=>{
     const f=await managedWorld(t);
     f.c.setConversationLanguage({conversationId:f.cid,expectedGeneration:0,expectedRevision:0,replyLanguage:locale});

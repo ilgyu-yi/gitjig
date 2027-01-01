@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
+import { isNativeCheckpoint } from '../workflow/native-role-records.js';
 import type { Store } from './store.js';
+import { cancelledCapacitySettlement, nativeInputAttemptSql } from './capacity-settlement.js';
 
 interface RunRecord {
     position: number;
@@ -34,17 +36,20 @@ function metadataProjection(fields: readonly MetadataField[], maximum: number) {
         ${conditions.join(' AND ')} THEN CASE WHEN length(CAST(${value} AS BLOB))<=${maximum} THEN ${value} END END END`;
 }
 const cleanupProjection = metadataProjection([{ name: 'cleanup', type: 'text', bytes: 64, optional: true }], 256);
-const waitProjection = metadataProjection([
+const inputFields: MetadataField[] = [
     { name: 'kind', type: 'text', bytes: 64 }, { name: 'conversation', type: 'text', bytes: 512 }, { name: 'initialInputId', type: 'text', bytes: 512 },
+];
+const waitProjection = metadataProjection([
+    ...inputFields,
     { name: 'outcome', type: 'text', bytes: 64, optional: true }, { name: 'cleanup', type: 'text', bytes: 64, optional: true },
 ], 4096);
 const steeringProjection = metadataProjection([
-    { name: 'kind', type: 'text', bytes: 64 }, { name: 'conversation', type: 'text', bytes: 512 }, { name: 'initialInputId', type: 'text', bytes: 512 },
+    ...inputFields,
     { name: 'nativeSessionId', type: 'text', bytes: 512 }, { name: 'routedInputs', type: 'array', bytes: 1048576 },
 ], 1048576);
 
 const callerProjection = metadataProjection([
-    { name: 'kind', type: 'text', bytes: 64 }, { name: 'conversation', type: 'text', bytes: 512 }, { name: 'initialInputId', type: 'text', bytes: 512 },
+    ...inputFields,
     { name: 'attainedNative', type: 'true', bytes: 4 }, { name: 'ordinaryRoleBinding', type: 'object', bytes: 65536 },
 ], 65536);
 
@@ -59,6 +64,26 @@ function uniqueOriginalMembers(projection: string) {
  * this nor the settlement projection authenticates the capture manifest. */
 export function originalCallerRun(store: Store, runId: string) {
     return store.one(`SELECT id,work,epoch,generation,phase,reservation,${uniqueOriginalMembers(callerProjection)} AS data FROM runs WHERE id=?`, runId);
+}
+
+// A source decision binds the full run census at review. Live authority
+// needs only its selected admission, policy and checkpoint, never the manifest.
+const protectionField: MetadataField = { name: 'projectProtection', type: 'object', bytes: 65536 };
+const changeSourceProjection = metadataProjection([
+    ...inputFields,
+    { name: 'attainedNative', type: 'true', bytes: 4 }, protectionField,
+    { name: 'historyRef', type: 'text', bytes: 4096 }, { name: 'nativeSessionId', type: 'text', bytes: 512 },
+    { name: 'nativeCheckpoint', type: 'object', bytes: 4096 }, { name: 'cleanup', type: 'text', bytes: 64 },
+], 65536);
+export function originalChangeSourceRun(store: Store, work: string, runId: string) {
+    return store.one(`SELECT id,work,epoch,generation,phase,reservation,${changeSourceProjection} AS data FROM runs WHERE id=? AND work=?`, runId, work);
+}
+
+const protectedRoleProjection = metadataProjection([{ name: 'kind', type: 'text', bytes: 64 }, protectionField], 65536);
+export function governedRoleProtection(store: Store, work: string, runId: string) {
+    const row = store.one(`SELECT ${protectedRoleProjection} AS data FROM runs WHERE id=? AND work=?`, runId, work);
+    const data = row?.data && JSON.parse(row.data);
+    if (data?.kind === 'governed-role') return data.projectProtection;
 }
 
 const interruptedRoleProjection = metadataProjection([
@@ -79,6 +104,75 @@ const waitRunSelection = `SELECT id,work,epoch,generation,phase,reservation,${wa
 export function originalWaitRun(store: Store, runId: string) {
     return store.one(waitRunSelection, runId);
 }
+
+const waitProfileProjection = metadataProjection([
+    { name: 'conversationModelMode', type: 'object', bytes: 4096 },
+    { name: 'modelIdentity', type: 'text', bytes: 64 },
+], 8192);
+export function waitRunProfile(store: Store, workId: string, runId: string) {
+    const row = store.one(`SELECT ${waitProfileProjection} AS data FROM runs WHERE id=? AND work=?`, runId, workId);
+    return row?.data ? JSON.parse(row.data) : undefined;
+}
+
+const deliveryProjection = metadataProjection([
+    ...inputFields,
+    { name: 'outcome', type: 'text', bytes: 64, optional: true },
+    { name: 'cleanup', type: 'text', bytes: 64, optional: true },
+    { name: 'recoveredAt', type: 'integer', bytes: 16, optional: true },
+    { name: 'modelIdentity', type: 'text', bytes: 64, optional: true },
+    { name: 'waitDeliveryDigest', type: 'text', bytes: 64, optional: true },
+], 4096);
+/** Compare the exact generated text and attempt flags in storage. Read one
+ * bounded projection per reservation, independent of manifest size and the
+ * number of distinct handles allowed in a single WAIT. */
+export function inputDeliveryRuns(store: Store, input: { id: string; text: string }) {
+    return store.all(`SELECT r.id,r.work,r.epoch,r.generation,r.phase,r.reservation,${deliveryProjection} AS data,
+        (SELECT count(*)=1 AND min(type)='text' AND min(value)=? FROM json_each(r.data) WHERE key='raw') AS exactText,
+        ${nativeInputAttemptSql('r.data')} AS attempted,
+        EXISTS (SELECT 1 FROM observations o WHERE o.run=r.id AND CASE WHEN json_valid(o.data) THEN
+            json_extract(o.data,'$.type')='native-user-boundary' ELSE 1 END) AS observed
+        FROM runs r WHERE CASE WHEN json_valid(r.data) THEN json_extract(r.data,'$.initialInputId')=? END
+        ORDER BY r.rowid`, input.text, input.id);
+}
+function parseDeliveryMetadata(raw: unknown): Record<string, any> {
+    const value = typeof raw === 'string' && JSON.parse(raw);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('Retained input delivery metadata unavailable');
+    return value;
+}
+
+/** Prove non-delivery independently of any permission to retry. */
+export function undispatchedInputHistory(store: Store, workId: string, conversationId: string,
+    input: { id: string; data: string | null; text: string }, expectedRun: string | undefined, successor?: {
+        reserving: string;
+    } | { consumed: string }) {
+    const attempts = inputDeliveryRuns(store, input);
+    // A confirmed final consumer is checked separately by its original
+    // diagnostic reader. All reservations before it still need non-delivery.
+    if (successor && 'consumed' in successor && attempts.pop()?.id !== successor.consumed) return;
+    const latest = attempts.at(-1);
+    const expected = successor ? 'reserving' in successor ? successor.reserving : successor.consumed : latest?.id;
+    if (expectedRun !== expected) return;
+    if (!latest) return { attempts };
+
+    const marker = parseDeliveryMetadata(input.data).interruptedRun;
+    let recoveredOwner: { runId: string; epoch: number; generation: number } | undefined;
+    for (const run of attempts) {
+        const data = parseDeliveryMetadata(run.data);
+        const released = run.reservation === 'released' && !!store.one(
+            `${cancelledCapacitySettlement} SELECT lease FROM cancelled WHERE run=?`, workId, run.id);
+        const recovered = run.phase === 'INTERRUPTED' && (Number.isSafeInteger(data.recoveredAt) || released) &&
+            (data.outcome === null || data.outcome === 'interrupted');
+        if (run.work !== workId || !(released || run.reservation === 'consumed') || run.observed ||
+            !(recovered || run.phase === 'SETTLED' && data.outcome === 'interrupted') ||
+            data.kind !== 'ordinary-conversation' || data.conversation !== conversationId || data.initialInputId !== input.id ||
+            !run.exactText || run.attempted || !['removed', 'not-allocated', 'unbound'].includes(data.cleanup)) return;
+        if (run.id !== latest.id) continue;
+        if (marker !== latest.id && !(recovered && (marker === undefined || attempts.some(attempt => attempt.id === marker)))) return;
+        if (recovered) recoveredOwner = { runId: latest.id as string, epoch: latest.epoch, generation: latest.generation };
+    }
+    return { attempts, recoveredOwner, latest };
+}
+
 /** Keep the original waiting-run/current-work ordinal join in one snapshot. */
 export function conversationWaitRun(store: Store, runId: string) {
     return store.one(`SELECT r.*,w.state AS workState,w.epoch AS workEpoch,w.generation AS workGeneration
@@ -104,6 +198,20 @@ function captureRunMetadata(store: Store, position: number) {
     const selected = store.one(`SELECT ${captureProjection} AS metadata, octet_length(data) AS size
         FROM runs WHERE rowid=?`, position);
     if (typeof selected?.metadata !== 'string') return;
+    const sha256 = runDataDigest(store, position, selected.size);
+    if (sha256) return { metadata: selected.metadata as string, sha256 };
+}
+
+/** Review the original dispatcher without including its entire capture in the queued task. */
+export function queuedAssignmentProducer(store: Store, runId: string) {
+    const producer = store.one(`SELECT rowid AS position,id,work,epoch,generation,phase,staging,reservation,
+        octet_length(data) AS size,${waitProjection} AS data FROM runs WHERE id=?`, runId);
+    if (typeof producer?.data !== 'string') return;
+    const sha256 = runDataDigest(store, producer.position, producer.size);
+    if (sha256) return { ...producer, sha256 };
+}
+
+function runDataDigest(store: Store, position: number, size: number) {
     const chunkSize = 1024 * 1024;
     // The uncorrelated scalar subquery reads and casts the original row once.
     // JS receives bounded byte slices, including text spanning a chunk boundary.
@@ -111,11 +219,13 @@ function captureRunMetadata(store: Store, position: number) {
         VALUES(1) UNION ALL SELECT pos+:chunk FROM offsets WHERE pos+:chunk<=:size
     ) SELECT substr((SELECT CAST(data AS BLOB) FROM runs WHERE rowid=:position),pos,:chunk) AS part FROM offsets`);
     const digest = createHash('sha256');
-    for (const { part } of chunks.iterate({ position, chunk: chunkSize, size: selected.size })) {
+    let bytes = 0;
+    for (const { part } of chunks.iterate({ position, chunk: chunkSize, size })) {
         if (!(part instanceof Uint8Array)) return;
         digest.update(part);
+        bytes += part.byteLength;
     }
-    return { metadata: selected.metadata as string, sha256: digest.digest('hex') };
+    if (bytes === size) return digest.digest('hex');
 }
 
 /** Fingerprint each exact record while keeping only bounded payloads in JS. */
@@ -197,10 +307,7 @@ export function ordinaryRunCensus(store: Store, workId: string) {
             return true;
         const checkpoint = data.nativeCheckpoint;
         if (typeof data.historyRef !== 'string' || !data.historyRef.startsWith('/') ||
-            typeof data.nativeSessionId !== 'string' || !checkpoint || checkpoint.sessionId !== data.nativeSessionId ||
-            typeof checkpoint.leafId !== 'string' || !checkpoint.leafId || !Number.isSafeInteger(checkpoint.bytes) ||
-            checkpoint.bytes < 1 || checkpoint.bytes > 33554432 || typeof checkpoint.sha256 !== 'string' ||
-            !/^[a-f0-9]{64}$/u.test(checkpoint.sha256))
+            !isNativeCheckpoint(checkpoint) || checkpoint.sessionId !== data.nativeSessionId)
             return false;
         if (!latestNative || row.position > latestNative.position)
             latestNative = { position: row.position, id: row.id, historyRef: data.historyRef, nativeSessionId: data.nativeSessionId, checkpoint };

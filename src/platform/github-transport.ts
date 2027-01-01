@@ -2,12 +2,41 @@ import http from 'node:http';
 import https from 'node:https';
 import { isUtf8 } from 'node:buffer';
 import { parseUniqueJson } from '../workflow/json.js';
-import { operationalDefaults } from '../app/operational-limits.js';
+import { defaultServiceRequestTimeoutMs, operationalDefaults, wholeNumber } from '../app/operational-limits.js';
 import { sha256 } from '../shared/digest.js';
 
+// AbortSignal.any preserves the winning reason by identity. Only a timer we
+// started proves a deadline. A caller's reason can contain private text.
+const deadlines = new WeakMap<AbortSignal, AbortSignal[]>();
+export function githubReadSignal(parents: (AbortSignal | undefined)[], timeoutMs?: number): AbortSignal {
+    const signals = parents.filter(s => s !== undefined);
+    const timers = signals.flatMap(s => deadlines.get(s) ?? []);
+    if (timeoutMs !== undefined) {
+        const timer = AbortSignal.timeout(timeoutMs);
+        signals.push(timer);
+        timers.push(timer);
+    }
+    const signal = AbortSignal.any(signals);
+    deadlines.set(signal, timers);
+    return signal;
+}
 export function hostedOperationSignal(caller?: AbortSignal): AbortSignal {
-    const deadline = AbortSignal.timeout(operationalDefaults.hostedOperationMs);
-    return caller ? AbortSignal.any([caller, deadline]) : deadline;
+    return githubReadSignal([caller], operationalDefaults.hostedOperationMs);
+}
+export function hostedDeadlineExpired(signal: AbortSignal): boolean {
+    return signal.aborted && !!deadlines.get(signal)?.some(timer => timer.aborted && timer.reason === signal.reason);
+}
+export class GitHubReadInterruption extends Error {
+    constructor(signal?: AbortSignal) {
+        const expired = !signal || hostedDeadlineExpired(signal);
+        super(expired ? 'GitHub read deadline exceeded' : 'GitHub read cancelled');
+    }
+}
+/** A native read reported missing visibility. Malformed or contradictory observations stay separate. */
+export class GitHubReadUnavailable extends Error {}
+export function checkGitHubRead(signal?: AbortSignal) {
+    if (signal?.aborted)
+        throw new GitHubReadInterruption(signal);
 }
 export const hostedPreflightFreshnessMs = 10_000;
 
@@ -18,6 +47,34 @@ export interface ReadLimits {
     collectionBytes: number;
     collectionItems: number;
 }
+export const repositoryReadDefaults: Readonly<ReadLimits> = Object.freeze({
+    requestTimeoutMs: defaultServiceRequestTimeoutMs, responseBytes: 1024 ** 2,
+    pages: 100, collectionBytes: 8 * 1024 ** 2, collectionItems: 10_000
+});
+export const maximumRepositoryReadLimits: Readonly<ReadLimits> = Object.freeze({
+    requestTimeoutMs: defaultServiceRequestTimeoutMs, responseBytes: 16 * 1024 ** 2,
+    pages: 1000, collectionBytes: 64 * 1024 ** 2, collectionItems: 100_000
+});
+
+// Validate the merged snapshot before creating a transport. An explicit undefined
+// is an invalid override. Each client owns the diagnostics it exposes.
+export function resolveReadLimits(input: Partial<ReadLimits> | undefined, messages: {
+    invalid: string;
+    unsupported?: string;
+    error?: (message: string) => Error;
+}): ReadLimits {
+    const limits = { ...repositoryReadDefaults, ...input };
+    const { invalid, unsupported = invalid, error = Error } = messages;
+    const maximum = maximumRepositoryReadLimits;
+    if (Object.keys(limits).some(key => !Object.hasOwn(maximum, key)))
+        throw error(unsupported);
+    for (const key of Object.keys(maximum) as (keyof ReadLimits)[]) {
+        if (!wholeNumber(limits[key], 1, maximum[key]))
+            throw error(invalid);
+    }
+    return limits;
+}
+
 export interface ReadResponse {
     status: number;
     data: unknown;
@@ -53,9 +110,12 @@ export function nativeJsonTransport(token: string, limits: ReadLimits): NativeJs
 export function nativeConfigurationTransport(token: string, limits: ReadLimits): NativeConfigurationTransport {
     return nativeFixedJsonTransport(token, limits, ['GET', 'POST', 'PUT', 'PATCH']);
 }
-function nativeFixedJsonTransport(token: string, limits: ReadLimits, allowed: readonly string[]): NativeConfigurationTransport {
-    if (!token || token.length > 8192 || /[^\x21-\x7e]/.test(token))
+export function assertGitHubCredential(token: string) {
+    if (typeof token !== 'string' || !token || token.length > 8192 || /[^\x21-\x7e]/.test(token))
         throw Error('An explicit credential without header controls is required');
+}
+function nativeFixedJsonTransport(token: string, limits: ReadLimits, allowed: readonly string[]): NativeConfigurationTransport {
+    assertGitHubCredential(token);
     const timeoutMs = limits.requestTimeoutMs, byteLimit = limits.responseBytes;
     return (inputUrl, input, signal) => {
         const url = new URL(inputUrl.href);
@@ -68,7 +128,7 @@ function nativeFixedJsonTransport(token: string, limits: ReadLimits, allowed: re
         let handed = false;
         const pending = new Promise<ReadResponse>((resolve, reject) => {
             if (signal?.aborted) {
-                reject(Error('GitHub read cancelled'));
+                reject(new GitHubReadInterruption(signal));
                 return;
             }
             let finished = false;
@@ -163,8 +223,8 @@ function nativeFixedJsonTransport(token: string, limits: ReadLimits, allowed: re
                 return;
             }
             handed = true;
-            const abort = () => finish(Error('GitHub read cancelled'));
-            timer = setTimeout(() => finish(Error('GitHub read deadline exceeded')), timeoutMs);
+            const abort = () => finish(new GitHubReadInterruption(signal));
+            timer = setTimeout(() => finish(new GitHubReadInterruption()), timeoutMs);
             signal?.addEventListener('abort', abort, { once: true });
             request.on('error', () => finish(Error('GitHub read transport unavailable')));
             try {
@@ -174,6 +234,12 @@ function nativeFixedJsonTransport(token: string, limits: ReadLimits, allowed: re
                 finish(Error('GitHub read transport unavailable after request creation'));
             }
         });
-        return { handoff: handed ? 'request-created' : 'not-started', response: pending };
+        // Another response-end listener can interrupt before the reader resumes.
+        // A write response can carry a creation ID needed for reconciliation.
+        const response = input.method === 'GET' ? pending.then(result => {
+            checkGitHubRead(signal);
+            return result;
+        }) : pending;
+        return { handoff: handed ? 'request-created' : 'not-started', response };
     };
 }

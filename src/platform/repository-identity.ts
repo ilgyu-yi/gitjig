@@ -1,8 +1,9 @@
-import { RepositoryReadError, repositoryReadTransport, type RepositoryReadOptions, type RepositoryProvider } from './repository-inspect-transport.js';
+import { checkRepositoryRead, RepositoryReadError, repositoryReadTransport, type RepositoryReadOptions, type RepositoryProvider } from './repository-inspect-transport.js';
 import type { ProviderConfigurationTarget } from './repository-configuration-profile.js';
 import type { GitHubReadClient } from './github-read-client.js';
+import { checkGitHubRead, hostedOperationSignal } from './github-transport.js';
 import type { ConfigurationTarget } from './github-configuration-types.js';
-import { sameJson } from '../shared/values.js';
+import { isGitRefSuffix, isLiteralGitRefPath, sameJson } from '../shared/values.js';
 const fail = (message: string) => new RepositoryReadError(message);
 const object = (value: unknown): Record<string, unknown> => {
     if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -19,18 +20,36 @@ const positive = (value: unknown) => {
         throw fail('Native positive identity unavailable');
     return Number(value);
 };
-export function validateRepositoryIdentityPath(provider: RepositoryProvider, owner: string, repository: string, branch?: string) {
-    const literal = (value: string) => {
-        text(value);
-        if (/[\s\\]/u.test(value) || value === '.' || value === '..')
-            throw fail('Select a bounded literal repository identity without whitespace or controls');
-        return value;
-    };
-    const namespace = literal(owner), name = literal(repository);
-    if (name.includes('/') || namespace.split('/').some(s => !s || s === '.' || s === '..') || provider === 'gitea' && namespace.includes('/'))
+function literal(value: string) {
+    text(value);
+    if (/[\s\\]/u.test(value) || value === '.' || value === '..')
+        throw fail('Select a bounded literal repository identity without whitespace or controls');
+    return value;
+}
+/** Guidance always names a branch. Native inspection has additional identity limits. */
+export function isRepositoryGuidanceBranch(branch: unknown, target: ConfigurationTarget | ProviderConfigurationTarget): branch is string {
+    if (typeof branch !== 'string' || branch.length > 1024 || !isLiteralGitRefPath(branch)) return false;
+    if ('provider' in target) {
+        try { literal(branch); }
+        catch { return false; }
+    }
+    return true;
+}
+export function validateRepositoryNamespace(provider: RepositoryProvider, owner: string) {
+    const namespace = literal(owner);
+    if (namespace.split('/').some(s => !s || s === '.' || s === '..') || provider === 'gitea' && namespace.includes('/'))
         throw fail('Select a repository name and provider-supported namespace; only GitLab supports nested namespaces');
-    if (branch !== undefined)
-        literal(branch);
+    return namespace;
+}
+export function isNativeInspectionBranch(branch: unknown): branch is string {
+    return typeof branch === 'string' && Buffer.byteLength(branch) <= 2048 && !/\s/u.test(branch) && isGitRefSuffix(branch);
+}
+export function validateRepositoryIdentityPath(provider: RepositoryProvider, owner: string, repository: string, branch?: string) {
+    const namespace = validateRepositoryNamespace(provider, owner), name = literal(repository);
+    if (name.includes('/'))
+        throw fail('Select a repository name and provider-supported namespace; only GitLab supports nested namespaces');
+    if (branch !== undefined && !isNativeInspectionBranch(branch))
+        throw fail('Use one literal branch name up to 2048 UTF-8 bytes without whitespace, wildcards or revision expressions');
     return { owner: namespace, repository: name, branch };
 }
 export function nativeActorIdentity(provider: RepositoryProvider, value: unknown) {
@@ -51,10 +70,10 @@ export async function observeNativeConfigurationTarget(options: RepositoryReadOp
 }, fixture = false): Promise<ProviderConfigurationTarget> {
     const client = repositoryReadTransport(options, fixture),
         { owner, repository } = validateRepositoryIdentityPath(client.provider, input.owner, input.repository),
-        signal = AbortSignal.any([AbortSignal.timeout(30000), ...(input.signal ? [input.signal] : [])]);
+        signal = hostedOperationSignal(input.signal);
     let bytes = 0, count = 0;
     const read = async (route: string) => {
-        signal.throwIfAborted();
+        checkRepositoryRead(signal);
         if (count++ >= client.limits.pages)
             throw fail('Repository identity request limit reached');
         const response = await client.get(new URL(client.base.href + route), signal, size => {
@@ -62,6 +81,7 @@ export async function observeNativeConfigurationTarget(options: RepositoryReadOp
             if (bytes > client.limits.collectionBytes)
                 throw fail('Repository identity byte limit reached');
         });
+        checkRepositoryRead(signal);
         if (response.status !== 200)
             throw fail('Repository identity unavailable (HTTP ' + response.status + '); verify host, path and credential visibility');
         return response.data;
@@ -74,14 +94,31 @@ export async function observeNativeConfigurationTarget(options: RepositoryReadOp
     const laterActor = nativeActorIdentity(client.provider, await read('/user')),
         laterRepo = nativeRepositoryIdentity(client.provider, await read(client.provider === 'gitea' ? lookup : '/projects/' + repo.id),
             owner + '/' + repository);
+    checkRepositoryRead(signal);
     if (actor.id !== laterActor.id || actor.login !== laterActor.login || repo.id !== laterRepo.id)
         throw fail('Repository or authenticated actor changed during registration; inspect and retry deliberately');
     return { provider: client.provider, apiBase: client.base.href, repositoryId: repo.id, owner, repository, actorUserId: actor.id };
 }
+export function validateGitHubConfigurationName(value: string) {
+    if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$/.test(value))
+        throw fail('Canonical GitHub owner and repository required');
+}
 export function validateGitHubConfigurationPath(owner: string, repository: string) {
-    for (const value of [owner, repository])
-        if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$/.test(value))
-            throw fail('Canonical GitHub owner and repository required');
+    validateGitHubConfigurationName(owner);
+    validateGitHubConfigurationName(repository);
+}
+export function githubActorIdentity(value: unknown) {
+    const row = object(value);
+    if (row.type !== 'User')
+        throw fail('Supported GitHub User identity required');
+    return { id: positive(row.id), login: text(row.login) };
+}
+export function githubRepositoryIdentity(value: unknown, owner: string, repository: string) {
+    const row = object(value);
+    if (row.full_name !== owner + '/' + repository || row.url !== 'https://api.github.com/repos/' + owner + '/' + repository ||
+        typeof row.visibility !== 'string' || !['public', 'private'].includes(row.visibility) || row.private !== (row.visibility === 'private'))
+        throw fail('Canonical GitHub repository identity/visibility unavailable');
+    return { id: positive(row.id), nodeId: text(row.node_id), visibility: row.visibility as 'public' | 'private' };
 }
 /** Existing fixed-host client; registration does not activate its narrow write profile. */
 export async function observeGitHubConfigurationTarget(client: Pick<GitHubReadClient, 'authenticatedUser' | 'repository'>, input: {
@@ -91,31 +128,19 @@ export async function observeGitHubConfigurationTarget(client: Pick<GitHubReadCl
 }): Promise<ConfigurationTarget> {
     const { owner, repository } = input;
     validateGitHubConfigurationPath(owner, repository);
-    const signal = AbortSignal.any([AbortSignal.timeout(30000), ...(input.signal ? [input.signal] : [])]);
-    const actorOf = (value: unknown) => {
-        const row = object(value);
-        if (row.type !== 'User')
-            throw fail('Supported GitHub User identity required');
-        return { id: positive(row.id), login: text(row.login) };
-    };
-    const repoOf = (value: unknown) => {
-        const row = object(value);
-        if (row.full_name !== owner + '/' + repository || row.url !== 'https://api.github.com/repos/' + owner + '/' + repository ||
-            typeof row.visibility !== 'string' || !['public', 'private'].includes(row.visibility) || row.private !== (row.visibility === 'private'))
-            throw fail('Canonical GitHub repository identity/visibility unavailable');
-        return { id: positive(row.id), nodeId: text(row.node_id), visibility: row.visibility as 'public' | 'private' };
-    };
-    const read = async (response: ReturnType<GitHubReadClient['authenticatedUser']>) => {
-        signal.throwIfAborted();
-        const result = await response;
+    const signal = hostedOperationSignal(input.signal);
+    const read = async (start: () => ReturnType<GitHubReadClient['authenticatedUser']>) => {
+        checkGitHubRead(signal);
+        const result = await start();
+        checkGitHubRead(signal);
         if (result.status !== 200)
             throw fail('GitHub identity unavailable (HTTP ' + result.status + '); verify host, path and credential visibility');
         return result.data;
     };
-    const actor = actorOf(await read(client.authenticatedUser(signal))),
-        repo = repoOf(await read(client.repository(owner, repository, signal))),
-        laterActor = actorOf(await read(client.authenticatedUser(signal))),
-        laterRepo = repoOf(await read(client.repository(owner, repository, signal)));
+    const readActor = () => client.authenticatedUser(signal), readRepo = () => client.repository(owner, repository, signal);
+    const actor = githubActorIdentity(await read(readActor)), repo = githubRepositoryIdentity(await read(readRepo), owner, repository),
+        laterActor = githubActorIdentity(await read(readActor)), laterRepo = githubRepositoryIdentity(await read(readRepo), owner, repository);
+    checkGitHubRead(signal);
     if (!sameJson(actor, laterActor) || !sameJson(repo, laterRepo))
         throw fail('Repository or authenticated actor changed during registration; inspect and retry deliberately');
     return { host: 'github.com', owner, repository, repositoryId: repo.id, repositoryNodeId: repo.nodeId, actorUserId: actor.id, visibility: repo.visibility };

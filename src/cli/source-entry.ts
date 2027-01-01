@@ -10,7 +10,7 @@ try {
     const informational = args.length === 1 && ['--help', '--version'].includes(args[0]!);
     if (!informational && args.length) {
         const invocation = parseInvocation(args);
-        if (invocation.command !== 'doctor' && invocation.command !== 'repo recommend') {
+        if (!['doctor', 'guide', 'repo recommend'].includes(invocation.command)) {
             process.env.TMPDIR = join(resolveApplicationHome(invocation.options.get('home')), 'artifacts');
         }
     }

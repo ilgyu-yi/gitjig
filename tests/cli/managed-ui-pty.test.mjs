@@ -3,10 +3,67 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { runManagedTerminal } from './managed-ui-pty.mjs';
 import { openController } from '../../dist/controller/index.js';
 import { ApplicationAccounts } from '../../dist/app/accounts.js';
+
+test('the terminal transcript includes final bytes queued while checking a peer', async t => {
+    const root = await temporaryDirectory('terminal-tail');
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const file = path.join(root, 'driver.json');
+    const output = path.join(root, 'screen');
+    const python = (program) => ['python3', '-I', '-c', program, root];
+    // The peer cannot finish until the terminal writer closes its pipe at exit.
+    const command = python(String.raw`
+import os, sys
+os.chdir(sys.argv[1])
+os.mkfifo('go')
+os.mkfifo('done')
+os.write(1, b'\x1b[?1049hREADY')
+with open('go', 'rb') as signal:
+    signal.read()
+with open('done', 'wb'):
+    os.write(1, b'FINAL_DIAGNOSTIC\x1b[?1049l')
+    os._exit(0)
+`);
+    const peerCommand = python(`
+import os, sys
+os.chdir(sys.argv[1])
+with open('go', 'wb') as signal:
+    signal.write(b'1')
+with open('done', 'rb') as writer:
+    writer.read()
+print('OWNER_BUSY', file=sys.stderr)
+sys.exit(2)
+`);
+    await fs.writeFile(file, JSON.stringify({
+        command, peerCommand, peerFile: path.join(root, 'peer.json'), env: { PATH: process.env.PATH },
+        output, steps: [{ wait: 'READY', probePeer: true, send: '' }],
+    }));
+    const result = await runManagedTerminal(file, 15_000);
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.stages, 1);
+    assert.equal(result.alternateEntered, true);
+    assert.equal(result.alternateExited, true);
+    assert.match(await fs.readFile(output, 'utf8'), /FINAL_DIAGNOSTIC/);
+});
+
+test('a missing prompt reports the pending step without exposing input or a misleading exit timeout', async t => {
+    const root = await temporaryDirectory('missing-prompt');
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const file = path.join(root, 'driver.json');
+    const output = path.join(root, 'screen');
+    await fs.writeFile(file, JSON.stringify({
+        command: [process.execPath, '-e', 'process.stdin.resume()'], env: {}, output, timeoutSeconds: 0,
+        steps: [{ wait: 'private prompt', send: 'private draft' }],
+    }));
+    await assert.rejects(runManagedTerminal(file, 5000), { code: 1 });
+    const result = JSON.parse(await fs.readFile(output + '.progress.json', 'utf8'));
+    assert.equal(result.stage, 0);
+    assert.equal(result.expectedStages, 1);
+    assert.equal(result.error, 'TimeoutError: Waiting for terminal step 1 of 1');
+    assert.notEqual(result.exitCode, null);
+});
 
 test('actual source CLI starts without profile/engine, retains setup draft and binds managed model', { timeout: 14000 }, async t => {
     const root = await temporaryDirectory('managed-ui'), home = path.join(root, 'app');
@@ -45,7 +102,7 @@ test('actual source CLI starts without profile/engine, retains setup draft and b
     ];
     await fs.writeFile(file, JSON.stringify({ command: [process.execPath, '--import', './tests/cli/managed-ui-wire.mjs', 'dist/cli/main.js', 'conversation', 'ui', '--home', home],
         env, steps, database: path.join(home, 'state/controller.sqlite'), output: file + '.terminal' }), { mode: 0o600 });
-    const result = JSON.parse((await promisify(execFile)('/usr/bin/python3', ['tests/cli/managed-ui-pty.py', file], { timeout: 12000, maxBuffer: 1024 * 1024 })).stdout);
+    const result = await runManagedTerminal(file, 12_000);
     assert.equal(result.exitCode, 0, JSON.stringify(result)); assert.equal(result.stages, steps.length); assert.equal(result.terminalRestored, true);
     assert.equal(result.alternateEntered, true); assert.equal(result.alternateExited, true);
     const requests = JSON.parse(await fs.readFile(receipt, 'utf8'));
@@ -79,7 +136,7 @@ test('actual source CLI starts without profile/engine, retains setup draft and b
     await fs.writeFile(mismatchFile, JSON.stringify({ command: [process.execPath, '--import', './tests/cli/managed-ui-wire.mjs', 'dist/cli/main.js', 'conversation', 'ui', '--home', home,
         '--conversation', targets.external, '--model-profile', externalProfile], env, steps: [], database: path.join(home, 'state/controller.sqlite'),
         expectedInputs: 1, output: mismatchFile + '.terminal' }), {mode: 0o600});
-    const mismatch = JSON.parse((await promisify(execFile)('/usr/bin/python3', ['tests/cli/managed-ui-pty.py', mismatchFile], {timeout: 5000})).stdout);
+    const mismatch = await runManagedTerminal(mismatchFile, 5_000);
     assert.equal(mismatch.exitCode, 2);
     assert.equal(mismatch.stages, 0);
     assert.equal(mismatch.terminalRestored, true);
@@ -94,7 +151,7 @@ test('actual source CLI starts without profile/engine, retains setup draft and b
                 { wait: kind === 'project' ? 'Runtime setup · staged values' : 'Set up this request · draft kept', assertDraft: input, send: kind === 'project' ? '\u001b' : 'Return to request\r' },
                 { wait: 'Setup needed · Enter for options', assertDraft: input, send: '\u0015/quit\r' }],
             database: path.join(home, 'state/controller.sqlite'), expectedInputs: 1, output: check + '.terminal' }), { mode: 0o600 });
-        const outcome = JSON.parse((await promisify(execFile)('/usr/bin/python3', ['tests/cli/managed-ui-pty.py', check], { timeout: 12000, maxBuffer: 1024 * 1024 })).stdout);
+        const outcome = await runManagedTerminal(check, 12_000);
         assert.equal(outcome.exitCode, 0); assert.equal(outcome.stages, 3); assert.equal(outcome.terminalRestored, true);
         assert.equal(JSON.parse(await fs.readFile(receipt, 'utf8')).length, 1, 'Prerequisite refusal must not dispatch');
     }

@@ -31,9 +31,12 @@ export interface ControllerOptions {
 /** Trusted application startup composition; never read from project/JSON callbacks. */
 export interface ControllerOpening {
     managementOnly?: boolean;
+    /** Resolve the original operation under the same owner that will recover it. */
+    resumeWorkId?: string;
     prepareStartup?: (context: Readonly<{
         installationHome: string;
         projectRoots: readonly string[];
+        resumingLocalCheck: boolean;
     }>) => Promise<Readonly<{
         runtimeProfile?: RuntimeProfile;
     }>>;
@@ -94,6 +97,7 @@ export interface WorkView {
     projectId: string | null;
     state: string;
     epoch: number;
+    cancellationSourceId?: string | null;
     lineageRoot: string;
     source: unknown;
     interpretation: unknown;
@@ -112,9 +116,37 @@ export class ControllerError extends Error {
         this.name = 'ControllerError';
     }
 }
+export class LocalCandidateStale extends ControllerError {
+    constructor(readonly evidence: import('./local-evidence.js').LocalCheckEvidence) {
+        super('LOCAL_CANDIDATE_UNAVAILABLE', 'Original local check is stale for the current source or full index',
+            'No candidate was recorded. ' + evidence.nextAction,
+            evidence.workId, evidence.runId);
+    }
+    /** Only the comparison belongs on CLI stderr. Keep the command and runtime in the original evidence. */
+    get correspondence() {
+        const { status, sourceMatches, sourceChanges, index: { mismatchedPaths, mismatchReasons, remainingMismatches } } = this.evidence;
+        return { status, sourceMatches, sourceChanges, index: { mismatchedPaths, mismatchReasons, remainingMismatches } };
+    }
+}
+export class GoalReviewInputHeld extends ControllerError {
+    constructor(goalId: string, held: import('./goal-types.js').GoalInputHold) {
+        super('NATIVE_INPUT_RECOVERY_REQUIRED',
+            `Delivery of review input ${held.inputId} is unresolved in conversation ${held.conversationId}`,
+            `Use gitjig goal inspect --goal ${goalId} to inspect the original review. The input cannot be replayed.`,
+            held.workId, held.runId);
+    }
+}
+export function assertGoalInputResolved(goalId: string, view: Pick<import('./goal-types.js').GoalView, 'authorInputHold' | 'reviewInputHold'>) {
+    if (view.reviewInputHold) throw new GoalReviewInputHeld(goalId, view.reviewInputHold);
+    const held = view.authorInputHold;
+    if (held) throw new ControllerError('NATIVE_INPUT_RECOVERY_REQUIRED',
+        `Delivery of goal input ${held.inputId} is unresolved in conversation ${held.conversationId}`,
+        `Inspect the original request with gitjig conversation inputs --conversation ${held.conversationId} and gitjig work inspect --work ${held.workId}. Resuming the goal cannot resolve delivery.`,
+        held.workId, held.runId);
+}
 export class ManagedReviewChanged extends ControllerError {
-    constructor(workId: string, readonly reason: 'runtime' | 'draft' | 'allowance') {
-        const subject = { runtime: 'Active runtime', draft: 'Original draft', allowance: 'Shared allowances' }[reason];
+    constructor(workId: string, readonly reason: 'runtime' | 'draft' | 'allowance' | 'cancellation') {
+        const subject = { runtime: 'Active runtime', draft: 'Original draft', allowance: 'Shared allowances', cancellation: 'Owner cancellation' }[reason];
         super('MANAGED_REVIEW_CHANGED', `${subject} changed before resume or replan`, 'Reopen the original work review before confirming again', workId);
     }
 }

@@ -1031,6 +1031,7 @@ const SDK_KEY_RENAMES: Record<string, Record<string, string>> = {
 // Pi's own prepareArguments hooks handle any structural transforms (e.g. edit oldText/newText → edits[]).
 function mapToolArgs(
 	toolName: string, args: Record<string, unknown> | undefined,
+	route: "hosted" | "standalone",
 ): Record<string, unknown> {
 	const input = args ?? {};
 	const renames = SDK_KEY_RENAMES[toolName.toLowerCase()];
@@ -1039,8 +1040,8 @@ function mapToolArgs(
 		const piKey = renames?.[key] ?? key;
 		if (!(piKey in result)) result[piKey] = value; // first alias wins
 	}
-	// Pi bash has no default timeout; add a safety default
-	if (toolName.toLowerCase() === "bash" && result.timeout == null) {
+	// Only standalone Pi needs the fallback. Hosted Bash uses the project's runtime on omission.
+	if (route === "standalone" && toolName.toLowerCase() === "bash" && result.timeout == null) {
 		result.timeout = 120;
 	}
 	return result;
@@ -1324,7 +1325,7 @@ function flushAdmittedNativeTools(c: QueryContext): void {
     if (!calls.length) return;
     ensureTurnStarted(c);
     for (const call of calls) {
-        const block = { type: 'toolCall' as const, id: call.id, name: call.name, arguments: mapToolArgs(call.name, call.input) };
+        const block = { type: 'toolCall' as const, id: call.id, name: call.name, arguments: mapToolArgs(call.name, call.input, "hosted") };
         c.turnToolCallIds.push(call.id); c.turnBlocks.push(block);
         const index = c.turnBlocks.length - 1;
         c.currentPiStream.push({ type: 'toolcall_start', contentIndex: index, partial: c.turnOutput });
@@ -1465,7 +1466,7 @@ function processStreamEvent(
 		} else if (block.type === "toolCall") {
 			c.turnSawToolCall = true;
 			block.arguments = mapToolArgs(
-				block.name, parsePartialJson(block.partialJson, block.arguments),
+				block.name, parsePartialJson(block.partialJson, block.arguments), "standalone",
 			);
 			delete block.partialJson;
 			c.currentPiStream!.push({ type: "toolcall_end", contentIndex: index, toolCall: block, partial: c.turnOutput });
@@ -1607,7 +1608,7 @@ function processAssistantMessage(message: SDKMessage, model: Model<any>, customT
 			c.turnBlocks.push({
 				type: "toolCall", id: block.id,
 				name: piName,
-				arguments: mapToolArgs(piName, block.input),
+				arguments: mapToolArgs(piName, block.input, "standalone"),
 			});
 			const idx = c.turnBlocks.length - 1;
 			const toolBlock = c.turnBlocks[idx];

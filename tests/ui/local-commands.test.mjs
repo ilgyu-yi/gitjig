@@ -10,6 +10,11 @@ import {ApplicationLocalConventions,recommendedLocalConventions} from '../../dis
 import {settleHostCommands} from '../../dist/ui/host-commands.js';
 import {localCommands} from '../../dist/ui/local-commands.js';
 import {editLocalConventions} from '../../dist/ui/local-conventions-editor.js';
+import {initTheme} from '@earendil-works/pi-coding-agent';
+import {stripTerminalSequences,visibleWidth} from '@earendil-works/pi-tui';
+import {HostPicker} from '../../dist/ui/host-picker.js';
+import {createNativeEditorFactory} from '../../dist/ui/native-editor.js';
+import {translator} from '../../dist/ui/i18n.js';
 import {localGitSummary,localPreparationSummary,localConventionsSummary} from '../../dist/ui/local-presentation.js';
 const execute=promisify(execFile),git=(await execute('/usr/bin/which',['git'])).stdout.trim();
 async function world(t){
@@ -23,10 +28,97 @@ function command(f,choices,inputs=[],extra={}){
 }
 const records=c=>JSON.stringify(['works','runs','sources','budgets','effect_operations','role_launches'].map(table=>c.store.all('SELECT * FROM '+table+' ORDER BY rowid')));
 test('staged conventions use plain literal/number/boolean forms; invalid values retain staging and cancel never saves',async()=>{
- const choices=['Allowed branch prefixes','Add literal','Add literal','Use staged list','Maximum subject','Maximum subject','Require message body','true','Save staged'],values=['feat/*','feat/','0','40'],notices=[];
- const result=await editLocalConventions({guard(){},notice:v=>notices.push(v),choose:async(_t,rows)=>{const pick=choices.shift();return rows.find(r=>r.startsWith(pick));},input:async()=>values.shift()},recommendedLocalConventions(),0);assert.deepEqual(result.branchPrefixes,['feat/']);assert.equal(result.subjectMaxLength,40);assert.equal(result.requireBody,true);assert.equal(notices.length,2);
- assert.equal(await editLocalConventions({guard(){},notice(){},choose:async()=>undefined,input:async()=>assert.fail()},recommendedLocalConventions(),0),undefined);
+ const choices=['Allowed branch prefixes','Add literal','Use staged list','Maximum subject','Require message body','true','Save staged'];
+ const values=['feat/*','feat/','0','40'],issues=[];
+ const result=await editLocalConventions({guard(){},choose:async(_t,rows)=>{
+  const pick=choices.shift();assert.ok(pick);return rows.find(r=>r.startsWith(pick));
+ },input:async(_title,previous,issue)=>{
+  if(issue)issues.push([previous,issue]);
+  return values.shift();
+ }},recommendedLocalConventions(),0);
+ assert.deepEqual(result.branchPrefixes,['feat/']);assert.equal(result.subjectMaxLength,40);assert.equal(result.requireBody,true);
+ assert.deepEqual(issues.map(row=>row[0]),['feat/*','0']);
+ assert.match(issues[0][1],/wildcards/);assert.match(issues[1][1],/1 to 256/);
+ assert.equal(await editLocalConventions({guard(){},choose:async()=>undefined,input:async()=>assert.fail()},recommendedLocalConventions(),0),undefined);
 });
+test('convention correction preserves siblings, rejects ambiguous input and keeps a full list editable',async()=>{
+ const initial=recommendedLocalConventions();
+ initial.protectedBranches=Array.from({length:32},(_,i)=>'branch'+i);
+ initial.protectedBranches[0]='bad\u009brow';
+ const choices=['보호 브랜치','항목 0 삭제','값 추가','편집한 목록 적용','허용할 커밋 유형','값 추가','편집한 목록 적용','커밋 제목','편집한 규칙 저장'];
+ const values=['branch1','release/\nbad','main','Invalid Type','fix','0',undefined],issues=[];
+ const result=await editLocalConventions({guard(){},choose:async(title,rows)=>{
+  const pick=choices.shift();assert.ok(pick);
+  assert.doesNotMatch(rows.join(''),/[\u009b]/);
+  if(pick==='항목 0 삭제'){
+   assert.match(title,/최대 32개/);assert.ok(!rows.includes('값 추가'));
+  }
+  return rows.find(row=>row.startsWith(pick));
+ },input:async(_title,previous,issue)=>{
+  if(issue)issues.push([previous,issue]);
+  return values.shift();
+ }},initial,1,'ko');
+ assert.deepEqual(issues.map(row=>row[0]),['branch1','branch1','Invalid Type','0']);
+ assert.match(issues[0][1],/이미/);assert.match(issues[1][1],/한 줄/);assert.match(issues[2][1],/소문자/);
+ assert.deepEqual(result.protectedBranches,[...initial.protectedBranches.slice(1),'main']);
+ assert.deepEqual(result.commitTypes,['fix']);assert.equal(result.subjectMaxLength,initial.subjectMaxLength);
+ assert.deepEqual(initial.commitTypes,[]);
+});
+
+for (const locale of ['en', 'ko']) test('narrow local editor distinguishes protected branches before saving · ' + locale, async t => {
+    initTheme('dark', false);
+    createNativeEditorFactory();
+    const f = await world(t), before = records(f.c), ui = translator(locale);
+    const prefix = 'release/' + '가'.repeat(54) + '/' + '나'.repeat(54) + '/', kept = prefix + 'eu', removed = prefix + 'us';
+    const rest = Array.from({ length: 30 }, (_, i) => 'extra-' + i);
+    await f.native('branch', '-m', kept);
+    f.app.set('p', 0, { ...recommendedLocalConventions(), protectedBranches: [kept, removed, ...rest] });
+    const picks = ['protectedBranches', 'remove', 'apply', 'preview', 'save'];
+    let reviewed = false;
+    const h = command(f, [ui('local.editConventions'), ui('local.prepare'), ui('local.close')], [git, f.message], {
+        locale: () => locale,
+        async chooseItems(title, items) {
+            const next = picks.shift();
+            if (next !== 'remove') return next;
+            let selected;
+            const picker = new HostPicker(title, items, value => { selected = value; }, () => assert.fail(), () => 10, locale);
+            const visible = () => {
+                const lines = picker.render(40).map(stripTerminalSequences);
+                assert.ok(lines.length <= 14 && lines.every(line => visibleWidth(line) <= 40));
+                return lines.join('');
+            };
+            try {
+                assert.ok(visible().includes(kept));
+                picker.handleInput('\x1b[B');
+                assert.ok(visible().includes(removed));
+                picker.handleInput('\r');
+                return selected;
+            } finally { picker.dispose(); }
+        },
+        async show(title, text) {
+            if (title.startsWith(ui('localConventions.preview'))) {
+                assert.deepEqual(f.app.inspect('p').rules.protectedBranches, [kept, removed, ...rest]);
+                assert.ok(text.includes(kept) && text.includes(rest.at(-1)) && !text.includes(removed));
+                reviewed = true;
+            }
+            h.shown.push({ title, text });
+        }
+    });
+    assert.equal(await h.run(), 'completed');
+    await h.ui.close();
+    assert.ok(reviewed);
+    assert.deepEqual(picks, []);
+    assert.deepEqual(f.app.inspect('p').rules.protectedBranches, [kept, ...rest]);
+    const outcome = JSON.parse(h.shown.at(-1).text.split('\n\nOriginal observation · details\n')[1]);
+    assert.equal(outcome.checks.find(c => c.rule === 'protected-branch').status, 'FAIL');
+    await f.native('branch', '-m', removed);
+    const allowed = command(f, [ui('local.prepare'), ui('local.close')], [git, f.message], { locale: () => locale });
+    await allowed.run();
+    await allowed.ui.close();
+    assert.ok(allowed.shown[0].text.includes(ui('localPreparation.pass')));
+    assert.equal(records(f.c), before);
+});
+
 test('local inspection and cancelled staged editing allocate no work or applied convention; projectless entry explains recovery',async t=>{
  const f=await world(t),before=records(f.c),h=command(f,['Inspect local conventions','Edit local conventions','Cancel editing','Close']);await h.run();assert.equal(f.app.inspect('p').state,'NOT_CONFIGURED');assert.equal(records(f.c),before);assert.match(h.shown[0].text,/NOT_CONFIGURED/);await h.ui.close();
  const empty=f.c.createConversation().conversationId,unbound=command({...f,source:empty},[]);await assert.rejects(unbound.run(),/\/project/);assert.equal(records(f.c),before);await unbound.ui.close();
@@ -62,6 +154,23 @@ test('explicit staged save and real native preparation preserve index/config and
 test('cancelled Git/message input performs no observation or configuration',async t=>{
  const f=await world(t);f.app.set('p',0,recommendedLocalConventions());const before=records(f.c),policy=f.app.inspect('p'),h=command(f,['Inspect Git changes','Prepare staged change','Close'],[undefined,git,undefined]);await h.run();assert.equal(h.shown.length,0);assert.deepEqual(f.app.inspect('p'),policy);assert.equal(records(f.c),before);await h.ui.close();
 });
+for(const locale of ['en','ko'])test('failed preparation names the permitted values and measured subject length · '+locale,async t=>{
+ const f=await world(t);
+ const rules={...recommendedLocalConventions(),branchPrefixes:['fix/','docs/'],commitTypes:['fix','docs'],subjectMaxLength:12};
+ f.app.set('p',0,rules);
+ const before=records(f.c);
+ const h=command(f,locale==='ko'?['스테이징된 변경 준비','닫기']:['Prepare staged change','Close'],[git,f.message],{locale:()=>locale});
+ assert.equal(await h.run(),'completed');
+ const [summary,original]=h.shown[0].text.split('\n\nOriginal observation · details\n');
+ assert.ok(summary.includes('"fix/"')&&summary.includes('"docs/"')&&summary.includes('"fix"')&&summary.includes('"docs"'));
+ assert.match(summary,locale==='ko'?/실패 · 커밋 유형/:/Failed · Commit type/);
+ assert.match(summary,locale==='ko'?/코드 포인트 28개 사용, 최대 12개/:/28 of 12 Unicode code points/);
+ assert.equal(JSON.parse(original).status,'FAIL');
+ assert.doesNotMatch(h.shown[0].text,/PRIVATE_MESSAGE_BODY_NOT_FOR_UI/);
+ assert.deepEqual(records(f.c),before);
+ await h.ui.close();
+});
+
 test('failed preparation reopens its exact message path and cancelling the field retains the observation',async t=>{
  const f=await world(t),bad=path.join(f.root,'untrimmed-message.txt'),shown=[];
  await fs.writeFile(bad,' feat(local): Untrimmed\n',{mode:0o600});
@@ -101,6 +210,15 @@ test('Git summary distinguishes staged and unstaged changes, conflicts and renam
   {kind:'untracked',index:'?',worktree:'?',path:'untracked.txt'},
  ]};
  const summary=localGitSummary(view).split('\n\nOriginal observation')[0];
+ for(const locale of ['en','ko']){
+  const render=detached=>localGitSummary({...view,branch:'(detached)',detached},locale).split('\n\nOriginal observation')[0];
+  assert.ok(render(false).includes('"(detached)"'));
+  assert.ok(render(true).includes(locale==='ko'?'분리된 HEAD':'Detached HEAD'));
+  for(const output of [render(false),render(true)]){
+   const first=output.slice(0,output.indexOf('both.txt'));
+   assert.ok(first.includes(view.sourceRoot)&&first.includes('HEAD')&&first.includes(view.head),first);
+  }
+ }
  assert.match(summary,/Staged modified · Unstaged modified: "both.txt"/);
  assert.ok(summary.includes('Staged renamed: "new\\nname" ← "old\\u009b31m"'));
  assert.match(summary,/Conflict: "conflict.txt"/);assert.match(summary,/Untracked: "untracked.txt"/);
@@ -127,4 +245,29 @@ test('maximum legal convention lists leave next steps and omission limits visibl
  const literals=Array.from({length:32},(_,i)=>String(i)+'\u009b'.repeat(120));
  const text=localConventionsSummary({projectId:'p',revision:1,state:'CONFIGURED',rules:{protectedBranches:literals,branchPrefixes:literals,commitTypes:[],subjectMaxLength:72,requireBody:false}});
  assert.ok(text.length<16000);assert.match(text,/more entries/);assert.match(text,/Next: stage the intended change/);assert.match(text,/Details exceed the display limit/);assert.doesNotMatch(text,/\u009b/);
+});
+
+test('cancelling Git selection during path lookup does not reopen a failed operand', async t => {
+    const f = await world(t), missing = path.join(f.root, 'missing-git');
+    let stop, prompts = 0;
+    const real = fs.realpath.bind(fs);
+    t.mock.method(fs, 'realpath', async (file, ...rest) => {
+        if (file === missing) stop.abort();
+        return real(file, ...rest);
+    });
+    const h = command(f, ['Inspect Git changes', 'Close'], [], {
+        withActivity: (_, __, run, interrupt) => { stop = interrupt; return run(); },
+        input: async (_, value, description) => {
+            assert.equal(++prompts, 1);
+            assert.equal(value, '');
+            assert.equal(description, translator('en')('common.suggestion', { value: '"/usr/bin/git"' }));
+            return missing;
+        }
+    });
+    try {
+        assert.equal(await h.run(), 'cancelled');
+        assert.ok(stop.signal.aborted);
+        assert.equal(h.notices.length, 1);
+        assert.equal(h.shown.length, 0);
+    } finally { await h.ui.close(); }
 });

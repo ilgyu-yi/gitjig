@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { hostedOperationSignal, nativeReadTransport, type ReadLimits, type ReadResponse, type ReadTransport } from './github-transport.js';
+import { maximumRepositoryReadLimits, resolveReadLimits, GitHubReadInterruption, githubReadSignal, hostedOperationSignal, nativeReadTransport, type ReadLimits, type ReadResponse, type ReadTransport } from './github-transport.js';
 import { sameJson } from '../shared/values.js';
 export interface CapabilityTarget {
     owner: string;
@@ -98,21 +98,11 @@ function validate(input: CapabilityRequest) {
         'merge-pull-request'].includes(input.action))
         throw Error('Unsupported finite capability request');
 }
-function limits(options: Options): ReadLimits {
-    const result: ReadLimits = {
-        requestTimeoutMs: 10000, responseBytes: 1024 * 1024, pages: 100, collectionBytes: 8 * 1024 * 1024,
-        collectionItems: 10000, ...options.limits
-    };
-    const max: ReadLimits = {
-        requestTimeoutMs: 120000, responseBytes: 16 * 1024 * 1024, pages: 1000, collectionBytes: 64 * 1024 * 1024,
-        collectionItems: 100000
-    };
-    if (Object.keys(result).some(key => !Object.hasOwn(max, key)))
-        throw Error('Unsupported capability read limit');
-    for (const key of Object.keys(max) as (keyof ReadLimits)[])
-        if (!Number.isSafeInteger(result[key]) || result[key] < 1 || result[key] > max[key])
-            throw Error('Finite capability read limits required');
-    return result;
+function capabilityLimits(options: Options): ReadLimits {
+    return resolveReadLimits(options.limits, {
+        unsupported: 'Unsupported capability read limit',
+        invalid: 'Finite capability read limits required'
+    });
 }
 function scopes(header: string | null): string[] {
     if (header === null)
@@ -131,20 +121,23 @@ function header(response: ReadResponse, name: string): string | null {
 }
 /** Read-only candidate observations. No writer or capability activation is returned. */
 export function openGitHubCapabilityReader(options: Options) {
-    const boundLimits = limits(options);
-    return new CapabilityReader('https://api.github.com', nativeReadTransport(options.token, boundLimits), boundLimits.requestTimeoutMs);
+    const bounds = capabilityLimits(options);
+    return new CapabilityReader('https://api.github.com', nativeReadTransport(options.token, bounds), bounds.requestTimeoutMs);
 }
+function validateObservationTimeout(timeoutMs: number) {
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > maximumRepositoryReadLimits.requestTimeoutMs)
+        throw Error('Finite capability observation deadline required');
+}
+
 /** Internal trusted policy composition: fixed canonical origin, same native validator.
  * Public options/CLI/model entries never accept this transport callback. */
 export function createNativeCapabilityObserver(read: ReadTransport, timeoutMs: number) {
-    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120000)
-        throw Error('Finite capability observation deadline required');
+    validateObservationTimeout(timeoutMs);
     return new CapabilityReader('https://api.github.com', read, timeoutMs);
 }
 /** Only bounded branch publication and PR handoff use the shared repository profile. */
 export function createNativeRepositoryWriterObserver(read: ReadTransport, timeoutMs: number) {
-    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120000)
-        throw Error('Finite capability observation deadline required');
+    validateObservationTimeout(timeoutMs);
     return new CapabilityReader('https://api.github.com', read, timeoutMs, true);
 }
 /** Internal actual HTTP fixture entry; never routed from model/CLI input. */
@@ -154,15 +147,15 @@ export function createOwnedCapabilityFixture(options: Options & {
     const url = new URL(options.origin);
     if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port || url.pathname !== '/' || url.username || url.password || url.search || url.hash)
         throw Error('Owned loopback capability fixture required');
-    const boundLimits = limits(options);
-    return new CapabilityReader(url.origin, nativeReadTransport(options.token, boundLimits), boundLimits.requestTimeoutMs);
+    const bounds = capabilityLimits(options);
+    return new CapabilityReader(url.origin, nativeReadTransport(options.token, bounds), bounds.requestTimeoutMs);
 }
 class CapabilityReader {
     private readonly credentialInstanceId = randomUUID();
     constructor(private readonly origin: string, private readonly read: ReadTransport, private readonly timeoutMs: number,
         private readonly allowShared = false) {}
     private async get(route: string, context: Context, signal: AbortSignal) {
-        const response = await this.read(new URL(route, this.origin), AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)]));
+        const response = await this.read(new URL(route, this.origin), githubReadSignal([signal], this.timeoutMs));
         context.receipts.push({
             route, status: response.status, requestId: response.requestId, bodyHash: response.bodyHash, bodyBytes: response.bodyBytes,
             grantedScopeHeader: header(response, 'x-oauth-scopes'), acceptedScopeHeader: header(response, 'x-accepted-oauth-scopes'),
@@ -239,7 +232,7 @@ class CapabilityReader {
                 actual.personalAdmin ? 'scope-bearing-user/personal-admin/v1' : 'scope-bearing-user/public-repository-writer/v1');
         }
         catch (error) {
-            return this.result(context, error instanceof ObservationFailure ? error.state : 'unknown', [error instanceof ObservationFailure
+            return this.result(context, error instanceof ObservationFailure ? error.state : 'unknown', [error instanceof ObservationFailure || error instanceof GitHubReadInterruption
                 ? error.message
                 : 'Native read cancelled/unavailable or unsupported response',
                 'Hosted activation remains disabled; obtain supported operands or use the manual path']);
@@ -284,7 +277,7 @@ class CapabilityReader {
             };
         }
         catch (error) {
-            return result(error instanceof ObservationFailure ? error.state : 'unknown', [error instanceof ObservationFailure
+            return result(error instanceof ObservationFailure ? error.state : 'unknown', [error instanceof ObservationFailure || error instanceof GitHubReadInterruption
                 ? error.message
                 : 'Native ruleset read cancelled/unavailable or unsupported response',
                 'No policy creation probe; select an existing eligible rule/profile or use manual guidance']);
@@ -326,8 +319,8 @@ export function createNativePublicOwnerCapabilityObserver(read: ReadTransport, t
     };
 }
 export function openGitHubPublicOwnerCapabilityReader(options: Options) {
-    const b = limits(options);
-    return createNativePublicOwnerCapabilityObserver(nativeReadTransport(options.token, b), b.requestTimeoutMs);
+    const bounds = capabilityLimits(options);
+    return createNativePublicOwnerCapabilityObserver(nativeReadTransport(options.token, bounds), bounds.requestTimeoutMs);
 }
 /** Internal transport-only counterpart; applies the same normal public predicate. */
 export function createOwnedPublicOwnerCapabilityReader(options: Options & {
@@ -337,6 +330,6 @@ export function createOwnedPublicOwnerCapabilityReader(options: Options & {
     if (origin.protocol !== 'http:' || origin.hostname !== '127.0.0.1' || !origin.port || origin.pathname !== '/' || origin.search || origin.hash ||
         origin.username || origin.password)
         throw Error('Owned public-owner fixture required');
-    const b = limits(options), read = nativeReadTransport(options.token, b);
-    return createNativePublicOwnerCapabilityObserver((url, signal) => read(new URL(url.pathname + url.search, origin), signal), b.requestTimeoutMs);
+    const bounds = capabilityLimits(options), read = nativeReadTransport(options.token, bounds);
+    return createNativePublicOwnerCapabilityObserver((url, signal) => read(new URL(url.pathname + url.search, origin), signal), bounds.requestTimeoutMs);
 }

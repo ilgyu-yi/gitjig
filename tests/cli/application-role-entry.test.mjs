@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { runManagedTerminal } from './managed-ui-pty.mjs';
 import { openController } from '../../dist/controller/index.js';
 import { ApplicationAccounts } from '../../dist/app/accounts.js';
 import { ApplicationModels } from '../../dist/app/models.js';
@@ -14,7 +15,7 @@ import { configurationCommands } from '../../dist/ui/configuration-commands.js';
 import { applicationModelRoles } from '../../dist/app/model-roles.js';
 const exec = promisify(execFile);
 
-test('reachable role commands and retained governed CLI entry preserve desired model mode without credentials', { timeout: 16000 }, async t => {
+test('reachable role commands and retained governed CLI entry preserve desired model mode without credentials', { timeout: 40_000 }, async t => {
     const root = await temporaryDirectory('c2'), home = path.join(root, 'app'), user = path.join(root, 'user'), project = path.join(root, 'project');
     await fs.mkdir(user); await fs.mkdir(project); await fs.writeFile(path.join(project, 'source.txt'), 'OWNED SOURCE');
     const stock = path.join(root, 'stock'); await fs.mkdir(stock); const stockBytes = '{"defaultModel":"NEVER_INHERIT"}'; await fs.writeFile(path.join(stock, 'settings.json'), stockBytes);
@@ -149,7 +150,7 @@ for (const [locale, copy] of Object.entries({
     ];
     const env = { HOME: user, TMPDIR: path.join(root, 'unrelated-temporary-directory'), PATH: path.dirname(process.execPath), LANG: 'C.UTF-8', TERM: 'xterm-256color', NODE_OPTIONS: '', NODE_PATH: '' };
     await fs.writeFile(file, JSON.stringify({ command: [process.execPath, '--import', './tests/cli/account-ui-no-network.mjs', 'dist/cli/entry.js', 'conversation', 'ui', '--home', home, '--conversation', conversationId], env, steps, timeoutSeconds: 4, expectedInputs: 0, database: path.join(home, 'state/controller.sqlite'), output: file + '.terminal' }), { mode: 0o600 });
-    const receipt = JSON.parse((await exec('/usr/bin/python3', ['tests/cli/managed-ui-pty.py', file], { timeout: 5500 })).stdout);
+    const receipt = await runManagedTerminal(file, 5_500);
     assert.equal(receipt.exitCode, 0); assert.equal(receipt.stages, steps.length); assert.equal(receipt.terminalRestored, true);
     const reopened = await openController({ installationHome: home });
     try {

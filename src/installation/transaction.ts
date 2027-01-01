@@ -1,4 +1,5 @@
-import { assertNoPendingReset } from './gate.js';
+import { assertNoPendingReset, type InstallationBinding } from './gate.js';
+import { readPrivateBytes } from './private-files.js';
 import type { BigIntStats } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -6,10 +7,38 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseSync, backup } from 'node:sqlite';
 import { privateDirectory, privateFile, acquireOwner } from '../controller/ownership.js';
 import { copyAssetTree, inventoryTree, assetIdentity, matchesAssetInventory } from './tree.js';
+import { measureDatabase } from './database.js';
 import { nodeProfile, requiredPayload, type BundleManifest } from './bundle.js';
 import { sha256 } from '../shared/digest.js';
 import { sameJson } from '../shared/values.js';
-async function syncDirectory(directory: string) {
+
+/** Removal retains the original manifest and binding even when no version remains. */
+export async function readBoundManifest(home: string, binding: InstallationBinding): Promise<BundleManifest> {
+    const directory = path.join(home, 'manifests');
+    await privateDirectory(directory, { create: false });
+    const bytes = await readPrivateBytes(path.join(directory, binding.payloadId + '.json'), 16 * 1024 * 1024);
+    if (sha256(bytes) !== binding.manifestSha256)
+        throw Error('Bound ownership manifest changed');
+    const manifest = JSON.parse(bytes.toString('utf8'));
+    if (manifest.format !== 1 || manifest.payloadId !== binding.payloadId || !Array.isArray(manifest.assets) ||
+        assetIdentity(manifest.assets) !== binding.payloadId)
+        throw Error('Bound ownership manifest differs from the retained payload');
+    return manifest;
+}
+
+/** A dangling symlink is an existing entry. Only ENOENT proves absence. */
+export async function entryExists(file: string): Promise<boolean> {
+    try {
+        await fs.lstat(file);
+        return true;
+    }
+    catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+        throw error;
+    }
+}
+
+export async function syncDirectory(directory: string) {
     const h = await fs.open(directory, 'r');
     try {
         await h.sync();
@@ -106,7 +135,8 @@ export async function validateBundle(root: string): Promise<BundleManifest> {
             throw Error('Required bootstrap asset missing: ' + file);
     if (!matchesAssetInventory(actual, manifest.assets, manifest.payloadId) || !sameJson(bootstrap, manifest.bootstrap))
         throw Error('Bundle asset inventory differs');
-    if (sha256(await fs.readFile(path.join(root, 'bootstrap/node'))) !== manifest.platform.sha256)
+    const node = bootstrap.find(asset => asset.path === 'node');
+    if (node?.kind !== 'file' || node.sha256 !== manifest.platform.sha256)
         throw Error('Bundle Node identity differs');
     return manifest;
 }
@@ -141,7 +171,7 @@ export async function backupOwnedDatabase(live: string, destination: string): Pr
         await h.close();
     }
     await syncDirectory(path.dirname(destination));
-    return { exists: true, sha256: sha256(await fs.readFile(destination)) };
+    return { exists: true, sha256: (await measureDatabase(destination)).sha256 };
 }
 export class StageCopyStorageError extends Error {
     constructor(readonly destinationParent: string, readonly payloadBytes: number, cause: Error) {

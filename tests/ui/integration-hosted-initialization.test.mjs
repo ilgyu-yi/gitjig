@@ -25,7 +25,7 @@ for(const [stage,unknown] of [['--version',false],['init',false],['init',true]])
 });
 for(const mode of ['fresh','resumed','missing-resumed'])test('hosted CA trust cancellation preserves '+mode+' ownership',{timeout:12000},async t=>{
  const f=await hostedReadWorld(t),id=f.op.operationId;
- const body=async(client,_signal,_run,session)=>{session.assertClient(client);return 'same captured session';};
+ const body=async(client,_signal,_run,capture)=>{capture.session.assertClient(client);return 'same captured session';};
  let root,bytes;
  if(mode!=='fresh'){
   assert.equal(await f.c.effects.nativeRun(id,'reconcile',undefined,body),'same captured session');

@@ -6,6 +6,24 @@ import {scripted} from '../controller/effect-fixture.mjs';
 import {inspectConversationResultDetail} from '../../dist/controller/conversation-results.js';
 import {prepareGovernedResult,readGovernedDetail} from '../../dist/controller/governed-result.js';
 
+test('a mid-string U+FEFF at the next page cursor survives sequential reads',async t=>{
+    const f=await structuredAssignmentWorld(t);
+    f.onGoverned((_child,result)=>{result.launches=[{id:'long',data:{literal:'\uFEFF'.repeat(1600)+'important'}}];});
+    await f.assign();
+    const data=JSON.parse(f.c.store.one('SELECT data FROM conversation_assignments WHERE id=?',f.child.assignmentId).data);
+    const ref=data.result.detailRef,original=await readGovernedDetail(f.home,ref);
+    const page=cursor=>f.c.inspectConversationResultDetail({resultId:data.resultId,cursor,detail:ref.kind,fingerprint:ref.sha256});
+    const first=await page(0);
+    assert.ok(first.nextCursor>0);
+    assert.equal(original.subarray(first.nextCursor,first.nextCursor+3).toString(),'\uFEFF');
+    let collected=first.text,cursor=first.nextCursor;
+    while(cursor!==null){
+        const next=await page(cursor);assert.ok(next.nextCursor===null||next.nextCursor>cursor);
+        collected+=next.text;cursor=next.nextCursor;
+    }
+    assert.ok(Buffer.from(collected).equals(original));f.pass();
+});
+
 test('actual ordinary public Pi reads original governed detail pages under current captured scope',async t=>{
     const f=await structuredAssignmentWorld(t),c=f.c;
     f.onGoverned((_child,result)=>{Object.assign(result,{blocked:['Retained 한국어🙂 blocker'],nextAction:'Inspect original evidence',launches:[{id:'old',data:{context:'한국어🙂'.repeat(2000)}}]});});await f.assign();

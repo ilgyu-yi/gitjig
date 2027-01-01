@@ -5,6 +5,7 @@ import type { Controller } from '../controller/controller.js';
 import type { ApplicationAccounts } from '../app/accounts.js';
 import type { ApplicationModels } from '../app/models.js';
 import type { HostCommand } from './host-commands.js';
+import { commandTasks } from './command-tasks.js';
 import { pickApplicationModel } from './model-picker.js';
 import { parseModelReference, type ExternalModelReference } from './model-route-presentation.js';
 const thinkingLevels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -20,13 +21,8 @@ interface Host extends UiChoiceHost {
 }
 /** Owned metadata/choice operations; actual model execution stays in the shared resolver. */
 export function modelCommands(h: Host) {
-    const owned = new Set<Promise<unknown>>();
     let closing = false;
-    const track = <T>(task: Promise<T>) => {
-        owned.add(task);
-        void task.then(() => owned.delete(task), () => owned.delete(task));
-        return task;
-    };
+    const { track, trackCommands, drain } = commandTasks();
     const snapshot = (target: string) => {
         const language = h.controller.getConversationLanguage(target);
         const locale = resolveUiLanguage(language.replyLanguage, h.hostLanguage ?? hostUiLanguage()).locale;
@@ -153,11 +149,11 @@ export function modelCommands(h: Host) {
         }
     ];
     return {
-        commands: commands.map(command => ({ ...command, run: (...args: Parameters<HostCommand['run']>) => track(Promise.resolve(command.run(...args))) })),
-        track, async close() {
+        commands: trackCommands(commands),
+        track,
+        async close() {
             closing = true;
-            while (owned.size)
-                await Promise.allSettled([...owned]);
+            await drain();
         }
     };
 }

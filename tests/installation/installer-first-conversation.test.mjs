@@ -5,8 +5,12 @@ import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {pathToFileURL} from 'node:url';
 import {checkout, inventory, offlineSourceInstallation} from './offline-source-fixture.mjs';
+import { sourceTimeoutMs } from './source-timeouts.mjs';
 
-test('offline Korean installer hands off from optional runtime to an unsent first conversation', {timeout: 240000}, async t => {
+test('offline Korean installer hands off from optional runtime to an unsent first conversation', {timeout: sourceTimeoutMs.firstConversation}, async t => {
+    // After the initial installation, the terminal performs another full
+    // installation and opens setup and the first conversation.
+    const terminalSeconds = sourceTimeoutMs.firstConversationTerminal / 1000;
     const f = await offlineSourceInstallation(t, 'installer-handoff');
     const initialOutput = f.invocations.find(entry => entry.label === 'install').out;
     assert.doesNotMatch(initialOutput, /Prepare a Docker\/Colima|Launch gitjig now/u);
@@ -117,9 +121,9 @@ if (role === 'application') await import(observer);
             npm_config_logs_dir: path.join(f.root, 'npm-logs'),
             GITJIG_HANDOFF: JSON.stringify({command: f.command, prefix: f.prefix, installer, source: f.source, npm, observer, cache: f.cache, root: f.root}),
             GITJIG_RESULT_OBSERVATION: observation},
-        columns: 80, rows: 30, steps, output, observation, database, timeoutSeconds: 115, noForceKill: true, gracefulShutdownSeconds: 12,
+        columns: 80, rows: 30, steps, output, observation, database, timeoutSeconds: terminalSeconds, noForceKill: true, gracefulShutdownSeconds: 12,
     }), {mode: 0o600});
-    const result = JSON.parse(await f.run('/usr/bin/python3', [path.join(checkout, 'tests/cli/fork-ui-pty.py'), scenario], 'interactive', {timeout: 132000}));
+    const result = JSON.parse(await f.run('/usr/bin/python3', [path.join(checkout, 'tests/cli/fork-ui-pty.py'), scenario], 'interactive', {timeout: terminalSeconds * 1000 + 17_000}));
     assert.deepEqual([result.exitCode, result.stages, result.terminalRestored, result.alternateEntered, result.alternateExited], [0, steps.length, true, true, true]);
     const transcript = await fs.readFile(output, 'utf8');
     const ordered = ['첫 대화: 하고 싶은 일을 입력하세요.', '3 취소', text('runtime.install.notSaved'), launch, '\x1b[?1049h', '\x1b[?1049l', '제거:', '보관된 프로그램 버전:'];

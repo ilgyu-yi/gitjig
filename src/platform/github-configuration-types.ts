@@ -97,6 +97,12 @@ export interface ConfigurationResourceHint {
     id: number;
     nodeId: string;
 }
+/** A name lookup can pin future reads. Only the creation response identifies the writer's resource. */
+export interface RulesetSelection {
+    creationHint: ConfigurationResourceHint;
+    creationResponse?: ConfigurationReceipt;
+}
+export type RetainRuleset = (selection: RulesetSelection) => void;
 /** Actual validated native resource support, separate from desired-state equality. */
 export interface ConfigurationResourceObservation {
     version: 'configuration-resource-observation/v1';
@@ -135,6 +141,9 @@ export interface RetainedConfigurationStep {
     plan: ConfigurationPlan;
     stepId: string;
     creationHint?: ConfigurationResourceHint;
+    identitySource?: ConfigurationResourceObservation['identitySource'];
+    /** Read-only audit also covers selected fields and groups that needed no change. */
+    audit?: { ownedRuleset?: OwnedRulesetIdentity };
 }
 export interface ConfigurationReconciliation {
     operationId: string;

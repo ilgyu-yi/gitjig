@@ -35,24 +35,24 @@ export async function loadCriteria() {
         texts[name] = await fs.readFile(new URL(`../../${name}`, import.meta.url), 'utf8');
     return criteriaFrom(texts);
 }
-function readCriteriaSync() {
-    const texts: Record<string, string> = {};
-    for (const name of criteriaFiles)
-        texts[name] = fsSync.readFileSync(new URL(`../../${name}`, import.meta.url), 'utf8');
-    return texts;
+function readCriteriaBytes() {
+    return criteriaFiles.map(name => fsSync.readFileSync(new URL(`../../${name}`, import.meta.url)));
+}
+function decodeCriteria(bytes: Buffer[]) {
+    return Object.fromEntries(criteriaFiles.map((name, i) => [name, bytes[i]!.toString('utf8')]));
 }
 export function loadCriteriaSync() {
-    return criteriaFrom(readCriteriaSync());
+    return criteriaFrom(decodeCriteria(readCriteriaBytes()));
 }
 
-let lastCriteriaHash: { texts: Record<string, string>; hash: string } | undefined;
+let lastCriteriaHash: { bytes: Buffer[]; hash: string } | undefined;
 export function loadCriteriaHashSync(): string {
-    const texts = readCriteriaSync();
-    // Exact contents are read every time. Only the result of compiling them is reused.
+    const bytes = readCriteriaBytes();
+    // Read all files each time. Decode only the exact bytes of a changed selection.
     const previous = lastCriteriaHash;
-    if (previous && criteriaFiles.every(name => previous.texts[name] === texts[name]))
+    if (previous && bytes.every((value, i) => value.equals(previous.bytes[i]!)))
         return previous.hash;
-    const { hash } = criteriaFrom(texts);
-    lastCriteriaHash = { texts, hash };
+    const { hash } = criteriaFrom(decodeCriteria(bytes));
+    lastCriteriaHash = { bytes, hash };
     return hash;
 }

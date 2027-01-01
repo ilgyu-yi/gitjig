@@ -175,7 +175,10 @@ async function main() { try {
             await assert.rejects(controller.recoverContextWorkAdmission(request(),()=>{if(!changed&&store.db.isTransaction){changed=true;store.run('UPDATE conversation_state SET direction=direction+1 WHERE conversation=?',clone.conversationId);}}),/changed or is held/);
             assert.equal(store.one('SELECT epoch FROM works WHERE id=?',cloneWork).epoch,beforeEpoch);assert.equal(store.one('SELECT COUNT(*) AS n FROM sources').n,sourceCount);assert.equal(requests,4);
         }
-        if (['close-during-read','root-cancel-during-read'].includes(recovery)) {
+        if (['close-during-read','root-cancel-during-read','clone-recancel-during-read'].includes(recovery)) {
+            const repeat = recovery === 'clone-recancel-during-read';
+            if (repeat) await controller.cancelWork({workId:cloneWork});
+            const epoch = controller.inspectWork(cloneWork).epoch;
             const open=fs.open;let release,reached;
             const held=new Promise(resolve=>{reached=resolve;}),gate=new Promise(resolve=>{release=resolve;});let once=false;
             fs.open=async(file,...args)=>{if(file===sourceView.historyRef&&!once){once=true;reached();await gate;}return open(file,...args);};
@@ -189,8 +192,12 @@ async function main() { try {
                     const after=JSON.stringify({works:reopened.all('SELECT * FROM works'),sources:reopened.all('SELECT * FROM sources'),runs:reopened.all('SELECT * FROM runs'),budgets:reopened.all('SELECT * FROM budgets'),inputs:reopened.all('SELECT * FROM conversation_inputs'),assignments:reopened.all('SELECT * FROM conversation_assignments')});
                     assert.equal(after,before);assert.equal(requests,4);observations.contextRecovery={case:recovery,workId:cloneWork,originPreserved:true,oldDescendantHeld:true,actualSeparateContinuation:false,closeJoinedOwnedRead:true};observations.status='passed';return;
                 }
-                await controller.cancelWork({workId:originalWork});const cancelled=ledger();release();await rejected;assert.equal(ledger(),cancelled);assert.equal(requests,4);
-                const root=controller.inspectOrdinaryWorkRecovery(originalWork);assert.equal(root.eligible,true,JSON.stringify(root.holds));controller.recoverOrdinaryWorkAdmission({workId:originalWork,expectedContext:root.fingerprint,reason:'Restore exact root after cancellation during physical proof'},()=>{});
+                await controller.cancelWork({workId:repeat ? cloneWork : originalWork});
+                const cancelled=ledger();release();await rejected;assert.equal(ledger(),cancelled);assert.equal(requests,4);
+                if (repeat) assert.equal(controller.inspectWork(cloneWork).epoch,epoch);
+                else {
+                    const root=controller.inspectOrdinaryWorkRecovery(originalWork);assert.equal(root.eligible,true,JSON.stringify(root.holds));controller.recoverOrdinaryWorkAdmission({workId:originalWork,expectedContext:root.fingerprint,reason:'Restore exact root after cancellation during physical proof'},()=>{});
+                }
             } finally {release();fs.open=open;}
         }
         const originalRequest=request();
@@ -221,9 +228,32 @@ async function main() { try {
         assert.deepEqual(await fs.readFile(cloneView.historyRef),cloneBytes);assert.deepEqual(await fs.readFile(sourceView.historyRef),sourceBytes);
         assert.deepEqual(validatedContextOrigin(store,clone.conversationId),origins[1]);
         assert.ok(contextAuthoritySnapshot(store,[cloneWork])[0].context.recovery.fingerprint);
-        if(recovery==='metadata-adverse'){
-            const proof=store.one('SELECT raw FROM sources WHERE id=?',result.sourceId).raw;
-            try{const bad=JSON.parse(proof);bad.sourceEpoch++;store.run('UPDATE sources SET raw=? WHERE id=?',JSON.stringify(bad),result.sourceId);assert.throws(()=>validatedContextOrigin(store,clone.conversationId),/epoch/);assert.equal(requests,4);}finally{store.run('UPDATE sources SET raw=? WHERE id=?',proof,result.sourceId);}
+        if (recovery === 'metadata-adverse') {
+            const proof = store.one('SELECT raw FROM sources WHERE id=?', result.sourceId).raw;
+            const replaceProof = raw => store.run('UPDATE sources SET raw=? WHERE id=?', raw, result.sourceId);
+            for (const [change, expected] of [
+                [event => { event.sourceEpoch++; }, /epoch/],
+                [event => {
+                    const verified = event.histories[0].verified;
+                    verified.sha256 = [verified.sha256];
+                }, /physical proof correspondence/],
+                [event => { delete event.histories[1].verified.leafId; }, /physical proof correspondence/],
+                [event => {
+                    const { checkpoint, verified } = event.histories[1];
+                    verified.bytes = checkpoint.bytes;
+                    verified.sha256 = (checkpoint.sha256.startsWith('0') ? '1' : '0') + checkpoint.sha256.slice(1);
+                }, /physical proof correspondence/],
+            ]) {
+                const damaged = JSON.parse(proof);
+                change(damaged);
+                try {
+                    replaceProof(JSON.stringify(damaged));
+                    assert.throws(() => validatedContextOrigin(store, clone.conversationId), expected);
+                    assert.equal(requests, 4);
+                } finally {
+                    replaceProof(proof);
+                }
+            }
         }
         assert.throws(()=>validatedContextOrigin(store,descendant.conversationId),/effect source epoch/);
         await assert.rejects(controller.recoverContextWorkAdmission(originalRequest,()=>{}),/changed or is held/);

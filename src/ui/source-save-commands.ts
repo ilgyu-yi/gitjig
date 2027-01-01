@@ -1,5 +1,7 @@
 import type { Controller } from '../controller/controller.js';
+import { ControllerError } from '../controller/types.js';
 import type { HostCommand } from './host-commands.js';
+import { commandTasks } from './command-tasks.js';
 import { chooseUiItem, type UiChoice } from './choices.js';
 import { captureDeliveryWork, captureResultDelivery } from './result-delivery.js';
 import {
@@ -11,14 +13,17 @@ import { uiText, type UiLocale } from './i18n.js';
 import { observeRecovery } from './recovery-navigation.js';
 import { showReviewAction } from './exact-review.js';
 import { copyReviewedResultFolder } from './reviewed-folder-copy.js';
+import type { CopiedProjectEntry } from './copied-project.js';
 
 interface Host {
     controller: Controller;
+    copiedProject?: CopiedProjectEntry;
     locale(target: string): UiLocale;
     isCurrent(target: string): boolean;
     choose(title: string, labels: string[]): Promise<string | undefined>;
     chooseItems?(title: string, items: readonly UiChoice[]): Promise<string | undefined>;
     input(title: string, value: string, description?: string): Promise<string | undefined>;
+    inputSize?: SourceSaveHost['inputSize'];
     show: SourceSaveHost['show'];
     notice(text: string): void;
     runPreparation?<T>(title: string, task: (signal: AbortSignal, output: (text: string) => void) => Promise<T>, presentation?: { running: string; cancelling: string; cancelHint: string }): Promise<T>;
@@ -35,7 +40,11 @@ function originalActionAdmitted(before: RetainedSave, after: OriginalSave) {
 
 /** Owner-only terminal entry. Core action records own permission and settlement. */
 export function sourceSaveCommands(host: Host) {
-    const c = host.controller, abort = new AbortController(), pending = new Set<Promise<unknown>>();
+    const c = host.controller, abort = new AbortController();
+    const { track, drain } = commandTasks({
+        codes: ['LOCAL_GIT_CLEANUP_UNKNOWN'],
+        message: 'Local Git cleanup remains uncertain. ',
+    });
     let closing = false;
     const commands: HostCommand[] = [{
         name: 'save', descriptionId: 'command.description.save',
@@ -53,18 +62,18 @@ export function sourceSaveCommands(host: Host) {
             };
             guard();
             const ui: SourceSaveHost = {
-                locale, signal: abort.signal, guard,
+                locale, signal: abort.signal, guard, conversationProject: captured.projectId,
+                ...host.inputSize ? { inputSize: host.inputSize } : {},
                 choose: host.choose, ...host.chooseItems ? { chooseItems: host.chooseItems } : {}, input: host.input, show: host.show, notice: host.notice,
                 progress<T>(title: string, task: (signal: AbortSignal, output?: (line: string) => void) => Promise<T>) {
                     // Register before a callback can close the host; never track a picker.
-                    const result = Promise.resolve().then(() => {
+                    return track(Promise.resolve().then(() => {
                         guard();
-                        return host.runPreparation ? host.runPreparation(title, (signal, output) => task(AbortSignal.any([abort.signal, signal]), output), {
+                        return host.runPreparation ? host.runPreparation(title, (signal, output) => track(task(AbortSignal.any([abort.signal, signal]), output)), {
                             running: uiText(locale, 'save.progressRunning'), cancelling: uiText(locale, 'save.progressCancelling'),
                             cancelHint: uiText(locale, 'save.progressCancelHint'),
                         }) : task(abort.signal);
-                    });
-                    pending.add(result); void result.then(() => pending.delete(result), () => pending.delete(result)); return result;
+                    }));
                 },
             };
             const forResult = (result: ReturnType<typeof captureResultDelivery>): SourceSaveHost => ({
@@ -81,6 +90,7 @@ export function sourceSaveCommands(host: Host) {
             const inspectOriginal = async (id: string, announceOutcome = false, historyScope?: SourceSaveHistoryScope, actionUi = ui) => {
                 try { return await inspectSourceSave(actionUi, c, id, announceOutcome, historyScope); }
                 catch (error) {
+                    if (error instanceof ControllerError && error.code === 'LOCAL_GIT_CLEANUP_UNKNOWN') throw error;
                     throw Error(uiText(locale, 'save.retainedError', { id }) + ' ' + (error instanceof Error ? error.message : String(error)),
                         { cause: error });
                 }
@@ -261,7 +271,9 @@ export function sourceSaveCommands(host: Host) {
             const words = argument.trim().split(/\s+/u).filter(Boolean);
             if (words.length === 2 && ['folder', 'folder-history'].includes(words[0]!)) {
                 const work = captureDeliveryWork(c, words[1]!, locale);
-                return copyReviewedResultFolder({ ...ui, guard: () => { guard(); work.assertCurrent(); } }, c, words[1]!, words[0] === 'folder-history');
+                const followUp = !captured.role && host.copiedProject ? { target, entry: host.copiedProject } : undefined;
+                return copyReviewedResultFolder({ ...ui, guard: () => { guard(); work.assertCurrent(); } },
+                    c, work.workId, words[0] === 'folder-history', followUp);
             }
             if (!words.length) {
                 if (captured.workId) {
@@ -287,5 +299,5 @@ export function sourceSaveCommands(host: Host) {
             else throw Error(uiText(locale, 'save.usage'));
         },
     }];
-    return { commands, async close() { closing = true; abort.abort(); await Promise.allSettled([...pending]); } };
+    return { commands, async close() { closing = true; abort.abort(); await drain(); } };
 }

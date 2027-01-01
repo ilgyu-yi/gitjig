@@ -5,22 +5,12 @@ import path from 'node:path';
 import {createAssistantMessageEventStream} from '@earendil-works/pi-ai/compat';
 import {openController} from '../../dist/controller/index.js';
 import {scripted,withValueCases} from './effect-fixture.mjs';
+import { configuredRuntimeProfile, runtimeFixtureRoot } from '../runtime/profile.mjs';
 
 // Controlled Pi responses and real capture/check/repair/review boundaries; no paid model.
-test('captured4 closes an actual failed check after consumer-only repair and cold reopening', {timeout: 60000}, async t => {
-    const parent = process.env.GITJIG_RUNTIME_FIXTURE_ROOT;
-    assert.ok(parent && path.isAbsolute(parent), 'Explicit shared runtime fixture root required');
-    assert.equal(await fs.realpath(parent), parent);
-    const checkout = await fs.realpath('.');
-    assert.ok(parent !== checkout && !parent.startsWith(checkout + path.sep));
-    const runtimeProfile = {
-        dockerBinary: process.env.GITJIG_DOCKER_BINARY,
-        dockerConfigDirectory: process.env.GITJIG_DOCKER_CONFIG_DIRECTORY,
-        dockerContext: process.env.GITJIG_DOCKER_CONTEXT,
-        image: process.env.GITJIG_RUNTIME_IMAGE,
-    };
-    assert.ok(Object.values(runtimeProfile).every(Boolean), 'Explicit pinned runtime profile required');
-    const root = await fs.realpath(await fs.mkdtemp(path.join(parent, 'expectation-inputs-')));
+test('A consumer-only repair passes the original failed check after reopening', {timeout: 60000}, async t => {
+    const runtimeProfile = configuredRuntimeProfile();
+    const root = await fs.mkdtemp(path.join(await runtimeFixtureRoot(), 'expectation-inputs-'));
     const home = path.join(root, 'home'), source = path.join(root, 'source');
     await fs.mkdir(source);
     const checker = withValueCases("const value=require('./consumer.cjs');console.log(JSON.stringify({version:1,assertions:[{id:'three',passed:value===3}]}));\n");
@@ -58,7 +48,7 @@ test('captured4 closes an actual failed check after consumer-only repair and col
         assert.equal(view.phase, 'PLAN_READY', JSON.stringify(view.blocked));
         const accepted = c.changeCore.version(view.planVersion);
         const judge = c.store.one('SELECT data FROM role_launches WHERE id=?', accepted.data.decisionLaunch);
-        assert.equal(JSON.parse(judge.data).planningVerificationProfile.version, 4);
+        assert.equal(JSON.parse(judge.data).planningVerificationProfile.version, 12);
         assert.deepEqual(accepted.data.plan.verification.checks[0].expectationPaths, ['check.cjs']);
         await c.implementChange({workId, model});
         assert.equal(wrongWrites, 1);

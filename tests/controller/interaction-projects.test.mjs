@@ -1,14 +1,13 @@
+import { configuredRuntimeProfile, runtimeFixtureRoot } from '../runtime/profile.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/compat';
 import { openController } from '../../dist/controller/index.js';
-test('two explicit projects and three ordinary C retain actual scope identity under cap2; queued control never borrows another root', { timeout: 10000 }, async () => {
-    const runtimeProfile = { dockerBinary: '/opt/homebrew/bin/docker', dockerContext: process.env.GITJIG_DOCKER_CONTEXT, image: process.env.GITJIG_RUNTIME_IMAGE };
-    assert.ok(runtimeProfile.dockerContext && runtimeProfile.image);
-    await fs.mkdir('.runtime-fixtures', { recursive: true });
-    const root = await fs.realpath(await fs.mkdtemp(path.resolve('.runtime-fixtures/projects-'))), home = path.join(root, 'home'), p = path.join(root, 'P'), q = path.join(root, 'Q');
+test('two explicit projects and three ordinary C retain actual scope identity under cap2; queued control never borrows another root', { timeout: 10000 }, async t => {
+    const runtimeProfile = configuredRuntimeProfile();
+    const root = await fs.mkdtemp(path.join(await runtimeFixtureRoot(), 'projects-')), home = path.join(root, 'home'), p = path.join(root, 'P'), q = path.join(root, 'Q');
     await fs.mkdir(p);
     await fs.mkdir(q);
     await fs.writeFile(path.join(p, 'marker.txt'), 'P-WORKTREE-MARKER');
@@ -16,7 +15,14 @@ test('two explicit projects and three ordinary C retain actual scope identity un
     const c = await openController({ installationHome: home, runtimeProfile });
     await c.registerProject({ id: 'P', sourceRoot: p });
     await c.registerProject({ id: 'Q', sourceRoot: q });
+    const previousTmp = process.env.TMPDIR;
     process.env.TMPDIR = path.join(home, 'artifacts');
+    t.after(async () => {
+        if (previousTmp === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = previousTmp;
+        if (t.passed) await fs.rm(root, { recursive: true, force: true });
+        else t.diagnostic('Retained interaction fixture ' + root);
+    });
     let releaseP, releaseQ, pEntered, qEntered;
     const pBarrier = new Promise(r => releaseP = r), qBarrier = new Promise(r => releaseQ = r), pe = new Promise(r => pEntered = r), qe = new Promise(r => qEntered = r), turns = new Map();
     const model = { provider: 'project-scopes', modelId: 'fixture', definition: { apiKey: 'fixture-key', baseUrl: 'http://unused.invalid', api: 'project-scopes-api', models: [{ id: 'fixture', name: 'fixture', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32000, maxTokens: 1000 }], streamSimple(m, context) {
@@ -79,6 +85,5 @@ test('two explicit projects and three ordinary C retain actual scope identity un
         releaseP();
         releaseQ();
         await c.close();
-        await fs.rm(root, { recursive: true, force: true });
     }
 });

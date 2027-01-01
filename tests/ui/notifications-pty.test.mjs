@@ -19,7 +19,10 @@ const moduleGuard = process.env.GITJIG_UI_MODULE_GUARD ? ['--import', process.en
 
 for (const locale of ['en', 'ko']) for (const scenario of ['malformed sibling', 'publication drift']) {
     test(`actual notifications keep the original receipts across ${scenario} in ${locale}`, {timeout: 20000}, async t => {
-        const f = await recordedResultWorld(t), {c, root, home, parent} = f;
+        const f = await recordedResultWorld(t, {beforeAssignment({c,parent}) {
+            const childId = c.createConversation().conversationId;
+            c.setConversationParent({childId,parentId:parent,expectedRevision:0});
+        }}), {c, root, home, parent} = f;
         const tr = (key, params) => uiText(locale, key, params);
         const draft = 'Keep this parent draft · 한국어';
         const childDraft = 'Keep this child draft · 별도';
@@ -28,6 +31,10 @@ for (const locale of ['en', 'ko']) for (const scenario of ['malformed sibling', 
         assert.equal(result.conversationId, child);
         const notice = c.inspectNotifications(parent).find(row => row.resultId === result.resultId);
         assert.equal(notice.state, 'PENDING');
+        const unread = c.inspectNotifications(parent,{unreadOnly:true});
+        assert.equal(unread[0].kind,'parent-changed');
+        assert.equal(unread.find(row=>row.kind==='result-ready').id,notice.id);
+        assert.equal(c.unreadNotificationCount(parent),unread.length);
         for (const [conversationId, text] of [[parent, draft], [child, childDraft]]) {
             const view = c.inspectConversation(conversationId);
             c.setConversationLanguage({conversationId, expectedGeneration: view.generation, expectedRevision: 0, replyLanguage: locale});
@@ -100,7 +107,9 @@ for (const locale of ['en', 'ko']) for (const scenario of ['malformed sibling', 
                 frame: {editorFocused: true, contains: [unavailable], selected: parent},
             });
         }
-        steps.push(step(tr('notice.title'), '#' + notice.id.slice(-6) + '\r'));
+        // Enter reaches the result ahead of the earlier relationship notice.
+        // Also keep selection by exact notice suffix under publication drift.
+        steps.push(step(tr('notice.title'), scenario === 'malformed sibling' ? '\r' : '#' + notice.id.slice(-6) + '\r'));
         if (scenario === 'malformed sibling') {
             const acknowledged = notices.map(row => row[0] === notice.id ? [row[0], row[1], 'ACKNOWLEDGED', row[3]] : row);
             const after = [...workflow, parentDraft, childDraftQuery, noticeRows(acknowledged), unchangedPublications];
@@ -120,7 +129,7 @@ for (const locale of ['en', 'ko']) for (const scenario of ['malformed sibling', 
             steps, output, observation, database, expectedInputs, columns: 126, rows: 36, timeoutSeconds: 9, noForceKill: true,
         }));
         try {
-            const observed = JSON.parse((await execute('/usr/bin/python3', ['tests/cli/fork-ui-pty.py', file], {timeout: 13500, maxBuffer: 2 ** 20})).stdout);
+            const observed = JSON.parse((await execute('python3', ['-I', 'tests/cli/fork-ui-pty.py', file], {timeout: 13500, maxBuffer: 2 ** 20})).stdout);
             assert.deepEqual([observed.exitCode, observed.stages, observed.terminalRestored], [0, steps.length, true]);
             assert.deepEqual(JSON.parse(await fs.readFile(trace, 'utf8')), {process: 0, network: 0, run: 0, model: 0});
             const terminal = await fs.readFile(output, 'utf8');
@@ -183,7 +192,7 @@ test('actual notification keeps an unavailable legacy destination unread', {time
             TERM: 'xterm-256color', LANG: 'C.UTF-8', NODE_OPTIONS: '', NODE_PATH: '', GITJIG_NAVIGATION_RECEIPT: trace},
         steps, output, database, expectedInputs: 1, columns: 145, rows: 36, timeoutSeconds: 8, noForceKill: true,
     }));
-    const observed = JSON.parse((await execute('/usr/bin/python3', ['tests/cli/fork-ui-pty.py', file],
+    const observed = JSON.parse((await execute('python3', ['-I', 'tests/cli/fork-ui-pty.py', file],
         {timeout: 13000, maxBuffer: 2 ** 20})).stdout);
     assert.deepEqual([observed.exitCode, observed.stages, observed.terminalRestored], [0, steps.length, true]);
     assert.deepEqual(JSON.parse(await fs.readFile(trace, 'utf8')), {process: 0, network: 0, run: 0, model: 0});

@@ -5,10 +5,39 @@ import {observeNativeConfigurationTarget,observeGitHubConfigurationTarget} from 
 import {nativeConfigurationFixture} from './repository-configuration-fixture.mjs';
 import {GitHubReadClient} from '../../dist/platform/github-read-client.js';
 import {nativeReadTransport} from '../../dist/platform/github-transport.js';
-test('minimal native registration reads only actor/repository identity, rechecks numeric GitLab identity and needs no policies or admin',async()=>{
+import {contributionServer} from '../contributions/native-server.mjs';
+
+for(const stage of ['before dispatch','last response','deadline']) {
+ test('GitHub identity refuses interruption at '+stage+' without disclosing the caller reason', {timeout:5000}, async t=>{
+  const f=await contributionServer();
+  t.after(()=>f.close());
+  const owner=new AbortController(),expiry=new AbortController();
+  const limits={requestTimeoutMs:1000,responseBytes:8192,pages:4,collectionBytes:32768,collectionItems:10};
+  const transport=nativeReadTransport('fixture-only',limits);
+  const privateReason=new DOMException('Private owner note','TimeoutError');
+  let calls=0;
+  const client=new GitHubReadClient(f.origin,async(url,signal)=>{
+   calls++;
+   const result=await transport(url,signal);
+   if(calls===4)(stage==='deadline'?expiry:owner).abort(privateReason);
+   return result;
+  },limits);
+  if(stage==='before dispatch')owner.abort(privateReason);
+  const deadlines=t.mock.method(AbortSignal,'timeout',()=>expiry.signal);
+  await assert.rejects(observeGitHubConfigurationTarget(client,{owner:'owner',repository:'repo',signal:owner.signal}),
+   {message:stage==='deadline'?'GitHub read deadline exceeded':'GitHub read cancelled'});
+  assert.equal(calls,stage==='before dispatch'?0:4);
+  assert.equal(f.calls,calls);
+  assert.ok(f.requests.every(request=>request.method==='GET'));
+  assert.deepEqual(deadlines.mock.calls.map(call=>call.arguments[0]),[Number(process.env.GITJIG_HOSTED_OPERATION_MS??3_600_000)]);
+ });
+}
+test('minimal native registration reads only actor/repository identity, rechecks numeric GitLab identity and needs no policies or admin',async t=>{
+ const deadlines=t.mock.method(AbortSignal,'timeout');
  for(const provider of ['gitea','gitlab']){
   const f=await nativeConfigurationFixture(provider);try{delete f.state.repository.permissions;const target=await observeNativeConfigurationTarget({provider,apiBase:f.origin+new URL(f.target.apiBase).pathname,token:'fixture-native-token'},{owner:f.target.owner,repository:'repo'},true);assert.deepEqual(target,{...f.target,apiBase:f.origin+new URL(f.target.apiBase).pathname});assert.equal(f.requests.length,4);assert.ok(f.requests.every(r=>r.method==='GET'));if(provider==='gitlab'){assert.match(f.requests[1].path,/group%2Fsubgroup%2Frepo$/);assert.match(f.requests[3].path,/projects\/9$/);}}finally{await f.close();}
  }
+ assert.deepEqual(deadlines.mock.calls.map(call=>call.arguments[0]),Array(2).fill(Number(process.env.GITJIG_HOSTED_OPERATION_MS??3_600_000)));
 });
 test('native registration refuses actor/path/id drift, malformed identity, denied visibility, byte exhaustion and cancellation',async()=>{
  for(const kind of ['actor','path','id','malformed','denied','bytes','cancel']){

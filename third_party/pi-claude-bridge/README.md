@@ -8,6 +8,8 @@ Use this package through gitjig's admitted bridge profile. The upstream `pi inst
 
 ## Current changes from upstream
 
+- Preserve an omitted Bash timeout in hosted Pi calls. The project runtime selects the command timeout. Explicit values remain in seconds. Standalone Pi keeps the upstream 120-second fallback.
+
 - Preserve cleanup-only settlement after rejection of an original captured SDK observation, even when that rejection stops the query before a terminal SDK result. Require the original current owner, confirmed joined Native cleanup, exact consumed-message census and unchanged abort/tool/language/observer guards. This does not attest successful output or make a failed observation usable.
 
 - Accept explicit version3 `tool-submission/v1` metadata only with the exact host-owned `gitjig_submit_role_result` tool and matching frozen schema. Preserve normal MCP permissions, original turn limits, public observation and query settlement; do not enable native StructuredOutput or select the role payload. Root source validation and complete role integration remain required; this is not a fresh default or real-account qualification.

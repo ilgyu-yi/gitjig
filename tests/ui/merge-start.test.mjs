@@ -3,13 +3,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {subject} from '../controller/merge-controller-fixture.mjs';
-import {configureOwnedMergeFixture} from '../../.qualification/controller-testing.js';
-import {readCommand as readRepositoryCommand} from './integration-command-fixture.mjs';
+import {readCommand as readRepositoryCommand,waitForStep} from './integration-command-fixture.mjs';
 import {uiText} from '../../dist/ui/i18n.js';
 const readCommand=(f,choices,inputs=[],extra={})=>readRepositoryCommand(f,choices,inputs,{acceptReviewPages:true,...extra});
 const tables=['works','sources','effect_operations','effect_delegations','effect_receipts','runs','budgets'];
 const snapshot=c=>JSON.stringify(tables.map(table=>c.store.all('SELECT * FROM '+table+' ORDER BY rowid')));
-async function world(t,options={}){const f=await subject(t,options);f.grant();const credential=path.join(f.native.root,'prepare-credential.json');await fs.writeFile(credential,JSON.stringify({token:'owned-native-merge-only'}),{mode:0o600});f.c.configureMergeCredential=options=>configureOwnedMergeFixture(f.c,{...options,origin:f.native.origin});return {...f,credential,conversation:f.c.createConversation().conversationId};}
+async function world(t,options={}){const f=await subject(t,options);f.grant();const credential=path.join(f.native.root,'prepare-credential.json');await fs.writeFile(credential,JSON.stringify({token:'owned-native-merge-only'}),{mode:0o600});return {...f,credential,conversation:f.c.createConversation().conversationId};}
 const choices=(f,decision='Prepare this original PR merge')=>['PR merge targets','P · owner/repo','Prepare first PR merge',(_title,rows)=>rows.find(row=>row.includes(f.workId)),(_title,rows)=>rows.find(row=>row.includes(f.branchOperationId)),decision,'Back','Back','Close'];
 
 test('first owner preparation defaults Back without credentials, standing lookup, native requests or allocation',async t=>{
@@ -96,7 +95,7 @@ test('held and malformed original publications remain discoverable without check
  const before=snapshot(f.c),page=f.c.listOwnerMergePublications(f.workId,f.targetId,{limit:1});assert.equal(page.publications[0].operationId,'invalid');assert.equal(page.publications[0].state,'HELD');assert.equal(page.nextCursor,'invalid');assert.equal(f.c.listOwnerMergePublications(f.workId,f.targetId,{limit:1,before:page.nextCursor}).publications[0].operationId,'held');assert.throws(()=>f.c.listOwnerMergePublications(f.workId,f.targetId,{before:'missing'}),/cursor/);assert.equal(f.c.inspectOwnerMergePreparation(f.workId,f.targetId,'invalid').eligible,false);assert.equal(snapshot(f.c),before);f.native.pass();
 });
 test('closing the form during preallocation standing joins the original and admits no late preparation',async t=>{
- const f=await world(t),entered=Promise.withResolvers(),release=Promise.withResolvers(),actual=f.c.changes.currentEvidence.bind(f.c.changes);f.c.changes.currentEvidence=async id=>{entered.resolve();await release.promise;return actual(id);};const before=snapshot(f.c),h=readCommand(f,choices(f),[f.credential]),pending=h.run();void pending.catch(()=>{});await entered.promise;let settled=false;const closing=h.ui.close().then(()=>{settled=true;});await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);release.resolve();await assert.rejects(pending);await closing;assert.equal(snapshot(f.c),before);assert.equal(f.native.puts(),0);f.native.pass();
+ const f=await world(t),entered=Promise.withResolvers(),release=Promise.withResolvers(),actual=f.c.changes.currentEvidence.bind(f.c.changes);f.c.changes.currentEvidence=async id=>{entered.resolve();await release.promise;return actual(id);};const before=snapshot(f.c),h=readCommand(f,choices(f),[f.credential]),pending=h.run();await waitForStep(pending,entered.promise);let settled=false;const closing=h.ui.close().then(()=>{settled=true;});await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);release.resolve();await assert.rejects(pending);await closing;assert.equal(snapshot(f.c),before);assert.equal(f.native.puts(),0);f.native.pass();
 });
 test('postallocation native refusal reports original operation/work/target and never replaces it',async t=>{
  const f=await world(t,{head:'f'.repeat(40)}),h=readCommand(f,choices(f),[f.credential]);await assert.rejects(h.run(),error=>{const op=f.c.store.one('SELECT id,phase FROM effect_operations WHERE target=?',f.targetId);assert.ok(op);assert.equal(op.phase,'REFUSED');return error.message.includes(op.id)&&error.message.includes(f.workId)&&error.message.includes(f.targetId);});await h.ui.close();assert.equal(f.native.puts(),0);f.native.pass();
@@ -113,7 +112,7 @@ test('navigation after successful native preparation names retained original ins
  const f=await world(t);let current=true;const h=readCommand(f,choices(f),[f.credential],{isCurrent:()=>current,show:async(title,_text,primary)=>{await primary?.run();if(title===uiText('en','merge.firstOutcomeTitle'))current=false;}});await assert.rejects(h.run(),error=>{const op=f.c.store.one('SELECT id,phase FROM effect_operations WHERE target=?',f.targetId);assert.equal(op.phase,'RESERVED');return error.message.includes(op.id);});await h.ui.close();assert.equal(f.native.puts(),0);f.native.pass();
 });
 test('form close after native preparation admission aborts and joins while preserving original IDs and spend',async t=>{
- const entered=Promise.withResolvers(),release=Promise.withResolvers();let hold=false;const f=await world(t,{intercept:async({req})=>{if(hold&&req.url==='/repos/owner/repo/pulls/12'){hold=false;entered.resolve();await release.promise;}return false;}}),h=readCommand(f,choices(f),[f.credential]);hold=true;const pending=h.run();void pending.catch(()=>{});await entered.promise;
+ const entered=Promise.withResolvers(),release=Promise.withResolvers();let hold=false;const f=await world(t,{intercept:async({req})=>{if(hold&&req.url==='/repos/owner/repo/pulls/12'){hold=false;entered.resolve();await release.promise;}return false;}}),h=readCommand(f,choices(f),[f.credential]);hold=true;const pending=h.run();await waitForStep(pending,entered.promise);
  const closing=h.ui.close();release.resolve();await assert.rejects(pending,error=>{const op=f.c.store.one('SELECT id,phase FROM effect_operations WHERE target=?',f.targetId);assert.equal(op.phase,'REFUSED');return error.message.includes(op.id)&&error.message.includes(f.workId)&&error.message.includes(f.targetId);});await closing;assert.equal(f.c.store.one("SELECT COUNT(*) AS n FROM runs WHERE reservation='reserved'").n,0);assert.equal(f.native.puts(),0);f.native.pass();
 });
 

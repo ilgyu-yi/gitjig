@@ -5,8 +5,9 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
+import {createHash} from 'node:crypto';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
-import {runtimeFixtureRoot} from '../runtime/profile.mjs';
+import {disposableRuntimeRoute, runtimeFixtureRoot} from '../runtime/profile.mjs';
 
 const execute = promisify(execFile);
 const allocator = new URL('../helpers/temporary-directory.mjs', import.meta.url);
@@ -64,6 +65,43 @@ test('real-engine fixture roots are explicit canonical private storage outside t
     await assert.rejects(fs.lstat(missing), {code: 'ENOENT'});
     assert.equal(await read(root), root);
     assert.equal((await fs.stat(loose)).mode & 0o777, 0o755);
+});
+
+test('abrupt recovery isolates only the selected local socket and restores it even after failure', async t => {
+    const original = await temporaryDirectory('context'), context = 'local-fixture';
+    t.after(() => fs.rm(original, {recursive:true, force:true}));
+    const env = {GITJIG_DOCKER_CONFIG_DIRECTORY: original, GITJIG_DOCKER_CONTEXT: context,
+        GITJIG_DOCKER_BINARY: '/fixture/docker', GITJIG_RUNTIME_IMAGE: 'sha256:' + '0'.repeat(64)};
+    const relative = path.join('contexts/meta', createHash('sha256').update(context).digest('hex'), 'meta.json');
+    const file = path.join(original, relative), socket = 'unix:///fixture.sock';
+    await fs.mkdir(path.dirname(file), {recursive:true});
+    await fs.writeFile(path.join(original, 'config.json'), 'private settings');
+    await fs.mkdir(path.join(original, 'contexts/tls'));
+    const metadata = (host, name=context) => JSON.stringify({Name:name, Metadata:{other:'private settings'},
+        Endpoints:{docker:{Host:host}, other:{Host:'private settings'}}});
+    const valid = metadata(socket);
+    await fs.writeFile(file, valid);
+    const route = await disposableRuntimeRoute(t, env), copy = path.join(route.directory, relative);
+    assert.deepEqual(await fs.readdir(route.directory), ['contexts']);
+    assert.deepEqual(await fs.readdir(path.join(route.directory, 'contexts')), ['meta']);
+    assert.deepEqual(JSON.parse(await fs.readFile(copy, 'utf8')),
+        {Name:context, Metadata:{}, Endpoints:{docker:{Host:socket, SkipTLSVerify:false}}});
+    await assert.rejects(route.whileUnavailable(async () => {
+        await assert.rejects(fs.stat(route.directory), {code:'ENOENT'});
+        assert.equal(await fs.readFile(file, 'utf8'), valid);
+        throw Error('fixture interrupted');
+    }), /fixture interrupted/);
+    assert.equal(JSON.parse(await fs.readFile(copy, 'utf8')).Endpoints.docker.Host, socket);
+    for (const invalid of [metadata('tcp://localhost:2375'), metadata(socket, 'another-context')]) {
+        await fs.writeFile(file, invalid);
+        await assert.rejects(disposableRuntimeRoute(t, env), /selected local Docker context/);
+    }
+    await fs.unlink(file);
+    await fs.symlink(copy, file);
+    await assert.rejects(disposableRuntimeRoute(t, env), /canonical Docker context/);
+    const builtin = {...env, GITJIG_DOCKER_CONTEXT:'default'};
+    await assert.rejects(disposableRuntimeRoute(t, {...builtin, DOCKER_HOST:'tcp://localhost:2375'}), /inherited/);
+    assert.deepEqual(await fs.readdir((await disposableRuntimeRoute(t, builtin)).directory), []);
 });
 
 test('the shared work registry refuses checkout TMPDIR before opening application state', async () => {

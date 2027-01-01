@@ -10,12 +10,16 @@ import type { IndependentProjectTarget } from './new-conversation.js';
 import { conversationDisplayIdentity } from './chrome.js';
 import { quoteIdentity } from './inspection-text.js';
 import { observeRecovery } from './recovery-navigation.js';
+import { projectIdIssue, suggestProjectId } from './project-source.js';
+import { readSuggestedInput } from './product-input.js';
+import { showReviewAction, type ReviewPageHost } from './exact-review.js';
 interface ProjectHost extends UiChoiceHost {
     controller: Controller;
     hostLanguage?: string;
     initialDirectory?: string | undefined;
     input(title: string, value: string, description?: string): Promise<string | undefined>;
-    show?(title: string, text: string): Promise<void>;
+    inputSize?(): { columns: number; rows: number };
+    show?: ReviewPageHost['show'];
     isCurrent(target: string): boolean;
     refresh(target: string): Promise<void>;
     notice(text: string): void;
@@ -97,7 +101,7 @@ export function projectCommands(host: ProjectHost): HostCommand[] {
     return [{
         name: 'project', descriptionId: 'command.description.project', argumentHint: '[project-id]', run: async (argument, target) => {
             const before = controller.inspectConversation(target), language = controller.getConversationLanguage(target);
-            const t = translator(resolveUiLanguage(language.replyLanguage, host.hostLanguage ?? hostUiLanguage()).locale);
+            const locale = resolveUiLanguage(language.replyLanguage, host.hostLanguage ?? hostUiLanguage()).locale, t = translator(locale);
             let registration: { project: Project; origin: 'created' | 'registered' } | undefined;
             const retainedRegistration = (cause: unknown) => {
                 const { project, origin } = registration!;
@@ -124,15 +128,20 @@ export function projectCommands(host: ProjectHost): HostCommand[] {
                 }
             };
             const reviewRegistration = async (projects: Project[]): Promise<Project | undefined> => {
-                let root = await host.input(t('project.directory'), host.initialDirectory ?? '', t('project.directoryHelp'));
+                const suggestedField = (title: string, suggestion: string | undefined, help: string) =>
+                    readSuggestedInput(host, locale, title, suggestion, help, async quoted => {
+                        assertCurrent();
+                        if (!host.show) return false;
+                        const accepted = await showReviewAction({ show: host.show.bind(host) }, title, quoted, t('project.useSuggestion'));
+                        assertCurrent();
+                        return accepted;
+                    });
+                let root = await suggestedField(t('project.directory'), host.initialDirectory, t('project.directoryHelp'));
                 if (root === undefined)
                     return;
                 assertCurrent();
-                const base = basename(root).replace(/[^A-Za-z0-9_-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 90) || 'project';
-                let suggested = base, suffix = 2;
-                while (projects.some(p => p.id === suggested))
-                    suggested = `${base}-${suffix++}`;
-                let id = await host.input(t('project.id'), suggested, t('project.idHelp'));
+                const suggested = suggestProjectId(basename(root), projects);
+                let id = await suggestedField(t('project.id'), suggested, t('project.idHelp'));
                 if (id === undefined)
                     return;
                 assertCurrent();
@@ -199,9 +208,7 @@ export function projectCommands(host: ProjectHost): HostCommand[] {
                     name = entered.trim() && !/[\x00-\x1f\x7f]/u.test(entered) ? entered : '';
                     nameIssue = t('project.createNameInvalid');
                 }
-                const base = name.replace(/[^A-Za-z0-9_-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 90) || 'project';
-                let projectId = base, suffix = 2;
-                while (projects.some(project => project.id === projectId)) projectId = base + '-' + suffix++;
+                let projectId = suggestProjectId(name, projects);
                 // Suggest a new folder beside, not inside, a Git working tree that contains the launch folder.
                 const beside = host.initialDirectory ? besideRepository(host.initialDirectory) : undefined;
                 const parent = beside?.parent ?? host.initialDirectory;
@@ -234,8 +241,7 @@ export function projectCommands(host: ProjectHost): HostCommand[] {
                             if (edited === undefined) break;
                             const candidate = edited.trim();
                             // Same rule as controller registration; a duplicate would otherwise surface as a failed creation.
-                            issue = !/^[A-Za-z0-9_-]{1,100}$/u.test(candidate) ? t('project.idInvalid')
-                                : projects.some(project => project.id === candidate) ? t('project.idTaken', { id: candidate }) : undefined;
+                            issue = projectIdIssue(candidate, projects, locale);
                             if (!issue) { projectId = candidate; break; }
                             value = candidate && !/[\x00-\x1f\x7f]/u.test(edited) ? edited : '';
                         }

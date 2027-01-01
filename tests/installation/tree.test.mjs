@@ -1,5 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs/promises';import path from 'node:path';import os from 'node:os';
 import {createHash} from 'node:crypto';
+import localFs from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {inventoryTree,copyAssetTree,assetIdentity} from '../../dist/installation/tree.js';
 import {writeOwnedJson} from '../../dist/installation/transaction.js';
@@ -211,32 +212,134 @@ test('asset inventory hashes bounded binary reads and rejects an incomplete or e
     for (let i = 0; i < content.length; i++) content[i] = i % 251;
     await fs.writeFile(file, content);
     await fs.writeFile(path.join(root, 'empty'), '');
-    const open = fs.open;
-    let fault;
+    const {openSync, readSync} = localFs;
+    let fault, binary;
     const lengths = [];
-    t.mock.method(fs, 'open', async (name, ...args) => {
-        const handle = await open(name, ...args);
-        if (name !== file) return handle;
-        const read = handle.read.bind(handle);
-        handle.read = async (buffer, offset, length, position) => {
-            lengths.push(length);
-            if (fault === 'incomplete' && position > 0) return { bytesRead: 0, buffer };
-            if (fault === 'extra' && position === content.length) {
-                assert.equal(length, 1);
-                buffer[offset] = 255;
-                return { bytesRead: 1, buffer };
-            }
-            return read(buffer, offset, Math.min(length, 27181), position);
-        };
-        return handle;
+    t.mock.method(localFs, 'openSync', (name, ...args) => {
+        const fd = openSync(name, ...args);
+        binary = name === file ? fd : undefined;
+        return fd;
+    });
+    t.mock.method(localFs, 'readSync', (fd, buffer, offset, length, position) => {
+        if (fd !== binary) return readSync(fd, buffer, offset, length, position);
+        lengths.push(length);
+        if (fault === 'incomplete' && position > 0) return 0;
+        if (fault === 'extra' && position === content.length) {
+            assert.equal(length, 1);
+            buffer[offset] = 255;
+            return 1;
+        }
+        return readSync(fd, buffer, offset, Math.min(length, 27181), position);
     });
     const entries = await inventoryTree(root);
     const digest = data => createHash('sha256').update(data).digest('hex');
     assert.deepEqual(entries.map(({path, bytes, sha256}) => [path, bytes, sha256]), [
         ['binary', content.length, digest(content)], ['empty', 0, digest('')],
     ]);
+    assert.ok(lengths.length > content.length / 27181);
+    assert.equal(lengths.at(-1), 1, 'probe EOF after consuming the recorded bytes');
     assert.ok(Math.max(...lengths) < content.length);
     for (fault of ['incomplete', 'extra']) await assert.rejects(inventoryTree(root), /asset changed during read/);
+});
+
+test('inventory refuses mode drift before opening and replacement during a read', async t => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'gitjig-inventory-drift-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const tree = path.join(root, 'tree'), file = path.join(tree, 'asset'), replacement = path.join(root, 'replacement');
+    await fs.mkdir(tree);
+    await fs.writeFile(file, 'original', {mode: 0o400});
+    await fs.mkdir(replacement);
+    await fs.writeFile(path.join(replacement, 'asset'), 'replaced', {mode: 0o500});
+    const {openSync, readSync} = localFs;
+    let changed = false;
+    t.mock.method(localFs, 'openSync', (name, ...args) => {
+        if (name === file && !changed) {
+            localFs.chmodSync(name, 0o500);
+            changed = true;
+        }
+        return openSync(name, ...args);
+    });
+    await assert.rejects(inventoryTree(tree), /asset changed during inventory/);
+    assert.equal(changed, true);
+    let replaced = false;
+    t.mock.method(localFs, 'readSync', (...args) => {
+        const count = readSync(...args);
+        if (count && !replaced) {
+            // Swap the directory so the original descriptor and its inode timestamps remain unchanged.
+            localFs.renameSync(tree, path.join(root, 'moved'));
+            localFs.renameSync(replacement, tree);
+            replaced = true;
+        }
+        return count;
+    });
+    await assert.rejects(inventoryTree(tree), /asset changed during read/);
+    assert.equal(replaced, true);
+    assert.equal(await fs.readFile(file, 'utf8'), 'replaced');
+});
+
+test('copy bounds executable writes and seals only the complete attributed file', async t => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'gitjig-copy-stream-')));
+    t.after(async () => { await writable(root); await fs.rm(root, {recursive: true, force: true}); });
+    const source = path.join(root, 'source'), stage = path.join(root, '.stage'), version = path.join(root, 'version');
+    const entry = path.join(source, 'entry'), staged = path.join(stage, 'entry'), moved = path.join(root, 'moved');
+    const bytes = Buffer.alloc(512 * 1024 + 37);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = i % 251;
+    await fs.mkdir(source);
+    await fs.writeFile(entry, bytes, {mode: 0o500});
+    const original = await inventoryTree(source);
+    const promote = {destination: version, expectedIdentity: assetIdentity(original)};
+    const {openSync, writeSync} = localFs;
+    const mkdir = fs.mkdir;
+    let output, fault, written, largest;
+    t.mock.method(fs, 'mkdir', async (directory, ...args) => {
+        const result = await mkdir(directory, ...args);
+        if (directory === stage && fault === 'drift') {
+            await fs.unlink(entry);
+            await fs.writeFile(entry, Buffer.alloc(bytes.length), {mode: 0o500});
+        }
+        return result;
+    });
+    t.mock.method(localFs, 'openSync', (file, ...args) => {
+        const fd = openSync(file, ...args);
+        if (file === staged && args[0] === 'wx') {
+            output = fd;
+            written = largest = 0;
+        }
+        return fd;
+    });
+    t.mock.method(localFs, 'writeSync', (fd, data, offset, length, ...rest) => {
+        if (fd !== output) return writeSync(fd, data, offset, length, ...rest);
+        assert.equal(localFs.fstatSync(fd).mode & 0o777, 0o400);
+        if (fault === 'stalled' && written) return 0;
+        largest = Math.max(largest, length);
+        const n = writeSync(fd, data, offset, Math.min(length, 8123));
+        written += n;
+        if (fault === 'replaced' && written === bytes.length) {
+            localFs.renameSync(staged, moved);
+            localFs.writeFileSync(staged, bytes, {mode: 0o500});
+        }
+        return n;
+    });
+    fault = 'stalled';
+    await assert.rejects(copyAssetTree(source, stage, promote), /write made no progress/);
+    await assert.rejects(fs.lstat(stage), {code: 'ENOENT'});
+    fault = 'drift';
+    await assert.rejects(copyAssetTree(source, stage, promote), /source changed during copy/);
+    await assert.rejects(fs.lstat(stage), {code: 'ENOENT'});
+    await fs.unlink(entry);
+    await fs.writeFile(entry, bytes, {mode: 0o500});
+    fault = 'replaced';
+    await assert.rejects(copyAssetTree(source, stage, promote), error =>
+        error instanceof AggregateError && /entry changed/.test(error.cause.message));
+    await assert.rejects(fs.lstat(version), {code: 'ENOENT'});
+    assert.equal((await fs.stat(moved)).mode & 0o777, 0o400);
+    assert.deepEqual(await fs.readFile(staged), bytes);
+    await fs.rename(stage, path.join(root, 'retained'));
+    fault = undefined;
+    assert.deepEqual(await copyAssetTree(source, stage, promote), original);
+    assert.equal(written, bytes.length);
+    assert.ok(largest > 0 && largest < bytes.length);
+    assert.deepEqual(await fs.readFile(path.join(version, 'entry')), bytes);
 });
 
 for (const failureAt of ['write', 'sealed inventory', 'foreign entry', 'replaced directory', 'replaced staging parent']) {
@@ -268,23 +371,23 @@ for (const failureAt of ['write', 'sealed inventory', 'foreign entry', 'replaced
             return readdir(file,...args);
         });
     } else {
-        const open = fs.open;
-        t.mock.method(fs,'open',async (file,...args) => {
-            const handle = await open(file,...args);
-            if (file === payload && args[0] === 'wx') {
-                const write = handle.writeFile.bind(handle);
-                handle.writeFile = async data => {
-                    await write(data.subarray(0,3));
-                    if (failureAt === 'foreign entry') await fs.writeFile(foreign,'Retain foreign file');
-                    if (failureAt === 'replaced directory') {
-                        await fs.rename(assets,path.join(destination,'moved'));
-                        await fs.mkdir(assets,{mode:0o700});
-                        await fs.writeFile(payload,'Retain replacement file');
-                    }
-                    throw failure;
-                };
+        const {openSync, writeSync} = localFs;
+        let staged;
+        t.mock.method(localFs, 'openSync', (file, ...args) => {
+            const fd = openSync(file, ...args);
+            if (file === payload && args[0] === 'wx') staged = fd;
+            return fd;
+        });
+        t.mock.method(localFs, 'writeSync', (fd, data, ...args) => {
+            if (fd !== staged) return writeSync(fd, data, ...args);
+            writeSync(fd, data.subarray(0, 3));
+            if (failureAt === 'foreign entry') localFs.writeFileSync(foreign, 'Retain foreign file');
+            if (failureAt === 'replaced directory') {
+                localFs.renameSync(assets, path.join(destination, 'moved'));
+                localFs.mkdirSync(assets, {mode:0o700});
+                localFs.writeFileSync(payload, 'Retain replacement file');
             }
-            return handle;
+            throw failure;
         });
     }
     const uncertain = ['foreign entry','replaced directory','replaced staging parent'].includes(failureAt);

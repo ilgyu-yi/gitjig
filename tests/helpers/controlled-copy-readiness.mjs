@@ -3,12 +3,12 @@
 import assert from 'node:assert/strict';
 
 export function installControlledCopyReadiness(target,input) {
- const methods=['captureSourceSaveInput','assertCurrentEvidence','assertSourceSaveInput'];
+ const methods=['captureSourceSaveInput','assertCurrentEvidenceAt','assertSourceSaveInput'];
  const originals=new Map(methods.map(name=>[name,Object.getOwnPropertyDescriptor(target,name)]));
  target.captureSourceSaveInput=async function(workId){
   assert.equal(workId,input.workId);return structuredClone(input);
  };
- target.assertCurrentEvidence=function(value){
+ target.assertCurrentEvidenceAt=function(value){
   assert.deepEqual(value,input.evidence);
   const current=this.s.one('SELECT epoch,generation FROM works WHERE id=?',input.workId);
   assert.equal(current?.epoch,input.evidence.epoch,'Original work epoch changed');

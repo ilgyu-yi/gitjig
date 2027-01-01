@@ -53,7 +53,7 @@ cp.spawn=(file,args,options)=>file===${JSON.stringify(binary)}?spawn(file,args,o
             ...extra, secret, command: [process.execPath, '--import', guard, ...entry], env, steps, timeoutSeconds: 12, expectedInputs: 0, database: path.join(home, 'state/controller.sqlite'), authFile: path.join(home, 'config/auth.json'), output: file + '.terminal', gracefulShutdownSeconds: 3
         }));
         try {
-            const result = JSON.parse((await execute('/usr/bin/python3', ['tests/cli/fork-ui-pty.py', file], { timeout: 17000, maxBuffer: 2 ** 20 })).stdout);
+            const result = JSON.parse((await execute('python3', ['-I', 'tests/cli/fork-ui-pty.py', file], { timeout: 17000, maxBuffer: 2 ** 20 })).stdout);
             assert.equal(result.exitCode, 0);
             assert.equal(result.stages, steps.length);
             assert.equal(result.terminalRestored, true);
@@ -93,14 +93,15 @@ cp.spawn=(file,args,options)=>file===${JSON.stringify(binary)}?spawn(file,args,o
         { wait: 'Defaults you can keep', queries: empty, send: '\x1b' },
         { wait: 'Next step · Connect your model account', send: 'Project · none · select/register\r' },
         { wait: 'Project for this conversation', send: '\r' },
-        { wait: 'Choose the existing project', send: '\x15' + source + '\r' },
-        { wait: 'Press Enter to accept the suggested name', send: '\r' },
+        { wait: 'Project directory · absolute path', send: source + '\r' },
+        { wait: 'Leave blank to use "my-project"', send: '\r' },
         { wait: 'Next step · Connect your model account', queries: empty, send: '\r' },
         { wait: 'Choose model account source', queries: empty, send: 'Connect another model provider\r' },
         { wait: 'Model account · Sign in', send: 'openai\r' },
         { wait: 'Login method', send: 'OpenAI API key\r' },
         { wait: 'Secret input (hidden)', send: secret + '\r' },
-        { wait: 'Next step · Choose a model for this conversation', assertStored: true, send: '\r' },
+        // Sign-in adopts the recommended model. Reopen the selector to confirm a choice explicitly.
+        { wait: 'Current model · openai/', assertStored: true, queries: empty, send: 'Current model\r' },
         { wait: 'Model for this conversation', send: 'openai/' + model.id + '\r' },
         { wait: 'Next step · Prepare the project execution environment', queries: empty, send: '\r' },
         { wait: 'Runtime setup · staged', send: 'More runtime options\r' },

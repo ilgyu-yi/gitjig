@@ -5,9 +5,11 @@ import type { ControllerOptions } from './types.js';
 import { lifecycleReasons, type CompletedResources } from './completed-resources.js';
 import { captureContextEffects, executionContext, validatedContextOrigin, type ContextFamily, type ContextOrigin } from './context-origin.js';
 import { conversationModelChoice, writeConversationModelChoice } from './model-choice.js';
+import { isGoalReviewConversation } from './owner-activation.js';
 import { currentNativeHeader, prepareNativeSeed, type NativeSeed } from './native-seed.js';
 import { nativeCheckpoint } from './history.js';
 import { sameJson } from '../shared/values.js';
+import { assignmentProjects } from '../shared/delegation.js';
 export type ForkConversationInput = {
     conversationId: string;
     expectedGeneration: number;
@@ -71,12 +73,13 @@ export async function forkConversation(h: Host, input: ForkConversationInput) {
         const actual = workData?.delegation ?? (delegatingWork ? JSON.parse(delegatingWork.data).delegation : null);
         if (work && !strict && !actual)
             throw new Error('Fork source captured delegation unavailable; recover original work');
-        const configured = h.options.interactionDelegation;
+        const reviewer = isGoalReviewConversation(h.store, cid);
+        const configured = reviewer ? undefined : h.options.interactionDelegation;
         let ceiling = actual ? structuredClone(actual) : {
-            projectIds: [...(configured?.projectIds ?? (view.projectId ? [view.projectId] : []))],
+            projectIds: [...assignmentProjects(view.projectId, configured?.projectIds)],
             maxAssignments: configured?.maxAssignments ?? 8, rootWorkId: work?.id ?? null,
         };
-        if (strict)
+        if (strict || reviewer)
             ceiling.maxAssignments = 0;
         if (origin)
             ceiling = {

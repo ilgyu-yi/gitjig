@@ -4,6 +4,7 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import { Text, getKeybindings, type Component, type TUI } from '@earendil-works/pi-tui';
 import { displayKeys } from './command-key.js';
+import { maximumTimerMs } from '../app/operational-limits.js';
 type DialogComponent = Component & {
     dispose?(): void;
 };
@@ -24,7 +25,7 @@ export class NativeDialogs {
         if (this.disposed)
             return Promise.reject(new Error('Native dialog target released'));
         if (this.queue.length >= 16)
-            return Promise.reject(new Error('Native dialog queue exceeds16 requests'));
+            return Promise.reject(new Error('The native dialog queue accepts at most 16 requests'));
         if (opts?.signal?.aborted)
             return Promise.resolve(undefined);
         return new Promise<T | undefined>((resolve, reject) => {
@@ -63,7 +64,7 @@ export class NativeDialogs {
                     entry.finish(undefined);
                     return;
                 }
-                timer = setTimeout(abort, Math.min(opts.timeout, 600000));
+                timer = setTimeout(abort, Math.min(opts.timeout, maximumTimerMs));
                 timer.unref();
             }
             Promise.resolve().then(() => build(value => entry.finish(value))).then(component => {

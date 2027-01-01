@@ -54,13 +54,19 @@ export function localCheckResultText(result: ObservationResult, command: string,
     ].join('\n\n');
 }
 
-const runtimeLabels: Record<string, string> = {
-    dockerBinary: 'Docker executable', dockerContext: 'Docker context', dockerConfigDirectory: 'Private Docker configuration',
-    image: 'Execution image', uid: 'User ID', gid: 'Group ID', memoryMiB: 'Memory limit (MiB)', cpus: 'CPU limit',
-    pidsLimit: 'Process limit', scratchMiB: 'Scratch limit (MiB)', maxOutputBytes: 'Output limit (bytes)', defaultTimeoutMs: 'Default timeout (ms)',
-};
-const runtimeLines = (runtime: RuntimeProfile | null) => runtime === null ? ['Runtime not recorded.'] :
-    Object.entries(runtime).map(([key, value]) => `${runtimeLabels[key] ?? key}: ${typeof value === 'string' ? quoteText(value) : String(value)}`);
+const runtimeLabels = {
+    dockerBinary: 'runtime.dockerExecutableName', dockerContext: 'runtime.install.context', dockerConfigDirectory: 'localCheck.review.privateConfig',
+    image: 'localCheck.review.image', uid: 'localCheck.review.uid', gid: 'localCheck.review.gid', memoryMiB: 'localCheck.review.memory',
+    cpus: 'localCheck.review.cpus', pidsLimit: 'localCheck.review.pids', scratchMiB: 'localCheck.review.scratch',
+    maxOutputBytes: 'localCheck.review.output', defaultTimeoutMs: 'localCheck.review.timeout',
+} as const;
+function runtimeLines(runtime: RuntimeProfile | null, locale: UiLocale) {
+    if (!runtime) return [uiText(locale, 'localCheck.review.unavailable')];
+    return Object.entries(runtime).map(([key, value]) => {
+        const label = Object.hasOwn(runtimeLabels, key) ? uiText(locale, runtimeLabels[key as keyof typeof runtimeLabels]) : key;
+        return `${label}: ${typeof value === 'string' ? quoteText(value) : String(value)}`;
+    });
+}
 interface CheckReviewInput {
     projectId: string;
     command: string;
@@ -78,28 +84,29 @@ interface ResumedCheckReview extends CheckReviewInput {
     epoch: number;
     allowance: LocalCheckView['allowance'];
     previousRuntime: RuntimeProfile | null;
+    protectionChange?: LocalCheckView['protectionChange'];
     executionAllowance?: never;
 }
 type CheckReview = NewCheckReview | ResumedCheckReview;
 
 /** Consequential review must show the entire exact command and execution route. */
-export function localCheckReviewText(view: CheckReview): string {
-    const resume = view.workId !== undefined;
+export function localCheckReviewText(view: CheckReview, locale: UiLocale = 'en'): string {
+    const resume = view.workId !== undefined, t = translator(locale);
     const text = [
-        resume ? 'Run another attempt of this original check.' : 'Run one new independent local check.',
-        'Project: ' + quoteText(view.projectId), 'Exact command: ' + quoteText(view.command), 'Isolated directory: ' + view.cwd,
-        view.cwd === '/work'
-            ? 'The command reads a captured project snapshot. Your project files and Git index stay unchanged.'
-            : 'The command uses mutable scratch space. This cannot establish staged-source correspondence.',
-        ...(resume ? ['Original work: ' + quoteText(view.workId), 'Original state: ' + view.state,
-        `Execution allowance: ${view.allowance.execution.consumed} used · ${view.allowance.execution.reserved} reserved · ${view.allowance.execution.limit} total. Existing spend is retained.`] : ['Execution allowance: ' + view.executionAllowance + ' total attempts; this action starts one.']),
-        '', 'Active runtime for the next attempt', ...runtimeLines(view.nextAttemptRuntime),
-        ...(resume ? ['', 'Previous attempt runtime · historical only', ...runtimeLines(view.previousRuntime)] : []),
-        '', view.scope,
-        'Open confirmation to choose Run or Resume. Closing this review or choosing Back starts no new attempt. No model turn or native Git commit is requested.',
+        t(resume ? 'localCheck.review.resumeLead' : 'localCheck.review.newLead'),
+        t('localCheck.review.operands', { project: quoteText(view.projectId), command: quoteText(view.command), cwd: view.cwd }),
+        t(view.cwd === '/work' ? 'localCheck.review.workScope' : 'localCheck.review.scratchScope'),
+        ...(resume ? [
+            t('localCheck.review.original', { work: quoteText(view.workId), state: view.state }),
+            ...(view.protectionChange ? [t('localCheck.history.protection', view.protectionChange)] : []),
+            t('localCheck.history.allowance', view.allowance.execution),
+        ] : [t('localCheck.review.newAllowance', { limit: view.executionAllowance })]),
+        '', t('localCheck.review.active'), ...runtimeLines(view.nextAttemptRuntime, locale),
+        ...(resume ? ['', t('localCheck.review.historical'), ...runtimeLines(view.previousRuntime, locale)] : []),
+        '', view.scope, t('localCheck.review.next'),
     ].join('\n');
     if (text.length > 36000)
-        throw Error('The exact check command and runtime exceed the terminal review limit. No attempt started. Inspect and use the explicit local check/resume CLI for these full inputs.');
+        throw Error(t('localCheck.review.oversize'));
     return appendObservation(text, view);
 }
 
@@ -121,17 +128,31 @@ export function localCheckResumeHold(view: LocalCheckView, locale: UiLocale): st
         return uiText(locale, 'localCheck.resumeCommandBound');
 }
 
+export function localCheckHistoryNotes(view: LocalCheckView, locale: UiLocale) {
+    const t = translator(locale);
+    return {
+        protection: view.protectionChange ? t('localCheck.history.protection', view.protectionChange) : undefined,
+        interruption: view.recoveredInterruption || view.protectionChange && view.latestRun?.reservation === 'released'
+            ? t(view.latestRun?.reservation === 'released' ? 'localCheck.history.released' : 'localCheck.history.charged') : undefined,
+        earlier: view.result && view.result.runId !== view.latestRun?.runId ? t('localCheck.history.earlier') : undefined,
+    };
+}
+
 export function localCheckHistoryText(view: LocalCheckView, runtime: RuntimeProfile | null, locale: UiLocale = 'en', evidenceAvailable = false): string {
     const t = translator(locale);
     const resumeHold = localCheckResumeHold(view, locale);
+    const { protection, interruption, earlier } = localCheckHistoryNotes(view, locale);
     const { result, latestRun } = view;
     const { consumed, reserved, limit } = view.allowance.execution;
     return appendObservation([
         t('localCheck.history.lead'),
         t('localCheck.history.state', { state: view.state }),
+        ...(protection ? [protection] : []),
+        ...(interruption ? [interruption] : []),
         ...(resumeHold ? [resumeHold] : []),
         t('localCheck.history.command', { command: quoteIdentity(view.command), cwd: view.cwd }),
         t('localCheck.history.allowance', { consumed, reserved, limit }),
+        ...(earlier ? [earlier] : []),
         result
             ? t('localCheck.history.result',
                 { status: result.status, exit: result.exitCode ?? t('localCheck.result.valueUnavailable'), cleanup: result.cleanup })

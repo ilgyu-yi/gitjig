@@ -4,6 +4,10 @@ import type { PublicationDelegationConfig } from './publication-types.js';
 import type { MergeDelegationConfig } from './merge-types.js';
 import { ControllerError } from './types.js';
 import { hash } from './change-files.js';
+/** Closing a review request releases its queue slot, never its role boundary. */
+export function isGoalReviewConversation(store: Store, conversation: string): boolean {
+    return !!store.one('SELECT 1 FROM goal_reviews WHERE conversation=?', conversation);
+}
 export interface OwnerRootProfile {
     version: 1;
     integrations: readonly EffectDelegationConfig[];

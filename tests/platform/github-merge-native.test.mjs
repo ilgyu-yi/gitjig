@@ -1,7 +1,156 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mergeFixture} from './merge-fixture.mjs';
-import {NativeMergeSourceChanged} from '../../dist/platform/github-merge-session.js';
+import {mergeFixture,paginatedEvidence} from './merge-fixture.mjs';
+import {createOwnedOrdinaryMergeSession, NativeMergeSourceChanged} from '../../dist/platform/github-merge-session.js';
+
+for (const malformed of ['APPROVED','DISMISSED']) {
+    test('native PR preparation refuses an array masquerading as ' + malformed, async t => {
+        const f = await mergeFixture(t, {intercept({req,send,options}) {
+            if (!req.url.startsWith('/repos/owner/repo/pulls/12/reviews?')) return false;
+            const review = {id:1,user:{id:22},state:'APPROVED',commit_id:options.head,submitted_at:'2026-01-03T00:00:00Z'};
+            send(malformed === 'APPROVED' ? [{...review,state:[malformed]}] : [
+                review, {...review,id:2,user:{id:23},state:'CHANGES_REQUESTED'}, {...review,id:3,user:{id:23},state:[malformed]},
+            ]);
+            return true;
+        }});
+        const session = f.session();
+        t.after(() => session.close());
+        await assert.rejects(session.prepare(f.subject,()=>{}),/review state unavailable/);
+        assert.equal(f.puts(),0);
+        f.pass();
+    });
+}
+
+for (const mode of ['many pages', 'large lists', 'late objection', 'overflow', 'oversized list', 'explicit pages', 'explicit bytes']) {
+    test('PR preparation shares the operation deadline across full evidence lists — ' + mode, {timeout:30000}, async t => {
+        const large = mode === 'large lists', pages = large ? 40 : mode === 'overflow' ? 101 : 100;
+        const f = await mergeFixture(t, {intercept:paginatedEvidence({
+            pages, statuses:large, lateObjection:mode === 'late objection',
+            bodyBytes:large || mode === 'oversized list' ? 1080 : 0,
+        })});
+        const limits = mode === 'explicit pages' ? {pages:19} : mode === 'explicit bytes' ? {collectionBytes:75000} : {};
+        const session = createOwnedOrdinaryMergeSession({origin:f.origin,token:'owned-native-merge-only',limits});
+        t.after(() => session.close());
+        const prepare = session.prepare(f.subject, () => {});
+        if (mode === 'many pages' || large) {
+            const prepared = await prepare;
+            assert.equal(prepared.receipts.filter(r => r.route.includes('/reviews?')).length,pages);
+            assert.equal(prepared.receipts.at(-1).route,'/repos/owner/repo/pulls/12');
+            if (large) {
+                assert.ok(prepared.receipts.reduce((sum,r)=>sum+r.bodyBytes,0)>8*1024**2);
+                assert.ok(prepared.receipts.length<=100);
+            } else assert.ok(prepared.receipts.length>100);
+            assert.ok(f.ci.some(run => run.exitCode === 0));
+        } else if (mode === 'late objection') {
+            await assert.rejects(prepare,/change request remains unresolved/);
+            assert.match(f.requests.at(-1).path,/reviews\?per_page=100&page=100$/);
+        } else if (mode === 'overflow') {
+            await assert.rejects(prepare,/collection exceeds supported page limit/);
+            assert.match(f.requests.at(-1).path,/reviews\?per_page=100&page=100$/);
+        } else if (mode === 'oversized list') {
+            await assert.rejects(prepare,/collection exceeds supported size/);
+            assert.match(f.requests.at(-1).path,/reviews\?/);
+        } else if (mode === 'explicit pages') {
+            await assert.rejects(prepare,/operation request bound/);
+            assert.equal(f.requests.length,19);
+        } else {
+            await assert.rejects(prepare,/operation response bound/);
+            assert.match(f.requests.at(-1).path,/reviews\?/);
+        }
+        assert.ok(f.requests.every(r => r.method === 'GET'));
+        assert.equal(f.puts(),0);
+        f.pass();
+    });
+}
+
+test('PR handoff uses the hosted operation deadline across separately bounded requests and closes a stalled read', {timeout:15000}, async t => {
+    const expired = new AbortController(), closed = Promise.withResolvers();
+    const f = await mergeFixture(t, {intercept({req}) {
+        req.socket.once('close', closed.resolve);
+        expired.abort();
+        return true;
+    }});
+    const session = createOwnedOrdinaryMergeSession({origin:f.origin, token:'owned-native-merge-only'});
+    t.after(() => session.close());
+    // Expire only the outer deadline at the first real loopback request.
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    let operationMs;
+    t.mock.method(AbortSignal, 'timeout', ms => {
+        if (operationMs !== undefined) return timeout(ms);
+        operationMs = ms;
+        return expired.signal;
+    });
+    const timers = t.mock.method(globalThis, 'setTimeout');
+    await assert.rejects(session.prepare(f.subject, () => {}), /deadline exceeded/i);
+    await closed.promise;
+    assert.equal(operationMs, Number(process.env.GITJIG_HOSTED_OPERATION_MS ?? 3_600_000));
+    assert.ok(timers.mock.calls.some(call => call.arguments[1] === 120000));
+    assert.deepEqual(f.requests.map(row=>row.method), ['GET']);
+    assert.equal(f.puts(), 0);
+    f.pass();
+});
+
+test('cancelling before PR handoff sends nothing and keeps the caller reason private', async t => {
+    const f = await mergeFixture(t), session = f.session();
+    t.after(() => session.close());
+    const owner = new AbortController();
+    owner.abort(new DOMException('private detail', 'TimeoutError'));
+    await assert.rejects(session.prepare(f.subject, () => {}, owner.signal), {message:'GitHub read cancelled'});
+    assert.equal(f.requests.length, 0);
+    f.pass();
+});
+
+for (const [fault, expected] of [
+    ['operation deadline', /deadline exceeded/i],
+    ['request deadline', /deadline exceeded/i],
+    ['owner cancellation', /cancelled/i],
+    ['unavailable response', /response unavailable/i],
+    ['grant drift', /grants changed during observation/i],
+]) test('PR handoff distinguishes ' + fault + ' on the second capability read', {timeout:15000}, async t => {
+    const owner = new AbortController(), deadline = new AbortController();
+    const closed = Promise.withResolvers();
+    let accounts = 0;
+    const f = await mergeFixture(t, {
+        scopeFlip: fault === 'grant drift',
+        intercept({req, send}) {
+            if (req.url !== '/user' || ++accounts !== 2 || fault === 'grant drift') return false;
+            if (fault === 'unavailable response') {
+                send({message:'private detail'}, 503);
+                return true;
+            }
+            req.socket.once('close', closed.resolve);
+            if (fault === 'owner cancellation') owner.abort(Error('private detail'));
+            if (fault === 'operation deadline') deadline.abort(new DOMException('private detail', 'TimeoutError'));
+            return true;
+        }
+    });
+    const session = createOwnedOrdinaryMergeSession({
+        origin: f.origin, token: 'owned-native-merge-only',
+        limits: {requestTimeoutMs: fault === 'request deadline' ? 500 : 3000}
+    });
+    t.after(() => session.close());
+    if (fault === 'operation deadline') {
+        const timeout = AbortSignal.timeout.bind(AbortSignal);
+        let outer = true;
+        t.mock.method(AbortSignal, 'timeout', ms => {
+            if (!outer) return timeout(ms);
+            outer = false;
+            return deadline.signal;
+        });
+    }
+    await assert.rejects(session.prepare(f.subject, () => {}, owner.signal), error => {
+        assert.match(error.message, expected);
+        assert.doesNotMatch(error.message, /private detail/);
+        if (fault !== 'grant drift') assert.doesNotMatch(error.message, /grants changed/i);
+        return true;
+    });
+    if (fault.includes('deadline') || fault === 'owner cancellation') await closed.promise;
+    assert.equal(accounts, 2);
+    assert.ok(f.requests.every(request => request.method === 'GET'));
+    assert.equal(f.puts(), 0);
+    assert.equal(await f.head(), f.subject.expectedBase);
+    f.pass();
+});
 
 /** Owned HTTP server and real Git refs. The product can observe but cannot send a merge. */
 test('ordinary PR handoff checks the reviewed head and observes a maintainer merge while another branch stays writable', async t => {

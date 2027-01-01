@@ -6,6 +6,42 @@ import os from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { openController } from '../../dist/controller/index.js';
 import { Store } from '../../dist/controller/store.js';
+test('roster titles use the earliest attributable request in the current project and follow later renames', async t => {
+    const { Interactions } = await import('../../dist/controller/interaction.js');
+    const store = new Store(':memory:');
+    t.after(() => store.close());
+    const conversations = new Interactions(store, () => {});
+    for (const project of ['P', 'Q']) store.run("INSERT INTO projects(id,root,profile) VALUES(?,?,'{}')", project, '/' + project);
+    const create = () => conversations.create({ projectId: 'P' }).conversationId;
+    const managed = (id, key, project = 'P') => {
+        store.run('INSERT INTO sources VALUES(?,?,?,?)', key, id,
+            JSON.stringify({kind:'owner-conversation-change',conversationId:id}), 'Manage ' + key);
+        store.run("INSERT INTO works VALUES(?,?,?,NULL,?,'ACTIVE',1,1,NULL,?)", key, project, key, key, JSON.stringify({conversation:id}));
+        store.run("INSERT INTO change_state VALUES(?,'BASE_CAPTURED',NULL,NULL,NULL,NULL,1,'{}')", key);
+        store.run('UPDATE conversation_state SET work=? WHERE conversation=?', key, id);
+    };
+    const ordinary = (id, text) => conversations.enqueue({conversationId:id, expectedGeneration:0, mode:'idle', text});
+    const first = create(), second = create(), ambiguous = create(), independent = create();
+    managed(first, 'original');
+    ordinary(first, 'Later reply');
+    ordinary(second, 'Earlier' + ' '.repeat(6000) + '한국어');
+    managed(second, 'subsequent');
+    managed(ambiguous, 'left');
+    managed(ambiguous, 'right');
+    ordinary(ambiguous, 'Human fallback');
+    managed(independent, 'different', 'Q');
+    managed(independent, 'local');
+    const labels = () => {
+        const roster = conversations.list();
+        assert.deepEqual(roster, [first, second, ambiguous, independent].map(id => conversations.inspect(id)));
+        return roster.map(view => view.label);
+    };
+    assert.deepEqual(labels(), ['Manage original', 'Earlier 한국어', 'Human fallback', 'Manage local']);
+    conversations.name({conversationId:first, expectedGeneration:0, name:'Owner name'});
+    store.run("UPDATE conversations SET project='Q' WHERE id=?", independent);
+    assert.deepEqual(labels(), ['Owner name', 'Earlier 한국어', 'Human fallback', 'Manage different']);
+});
+
 test('the roster and point inspection read initialized conversations without writes', async t => {
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'gitjig-roster-read-')));
     const c = await openController({ installationHome: path.join(root, 'home') });

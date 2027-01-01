@@ -1,4 +1,6 @@
 import { reconcileTerminalRoleInput } from './terminal-role-input.js';
+import { manualReservationRefunded, matchesManualInput } from './manual-input.js';
+import { hasNativeInputAttempt } from './capacity-settlement.js';
 import { assertConversationExecutable, assertWorkConversation, governedConversationHolds, nativeInputRecoveryRequired } from './completed-resources.js';
 import { ConversationLifecycleHeld, InputRoutingUnavailable } from './types.js';
 import { coordinationNoticeContent, coordinationNoticeType, relevantCoordinators, writeNotice } from './conversation-results.js';
@@ -6,19 +8,26 @@ import { nativeCheckpoint } from './history.js';
 import { privateFile } from './ownership.js';
 import { openNativeSeedHistory, validateNativeSeed, currentNativeHeader } from './native-seed.js';
 import { randomUUID } from 'node:crypto';
-import { prepareCapturedInput, assertCapturedInputRun, consumeInputContext, type ContextReceipt, type PreparedContextComparison } from './input-context.js';
-import { observeCapturedInputPresentation, readOriginalGoalObjective, readGeneratedGoalObjective } from './captured-input-presentation.js';
+import type { StatementSync } from 'node:sqlite';
+import {
+    prepareCapturedInput, assertCapturedInputRun, consumeInputContext, inspectCapturedInputSource, type ContextReceipt, type PreparedContextComparison
+} from './input-context.js';
+import { observeCapturedInputPresentation, readOriginalGoalObjective, readGeneratedGoalObjective, singleText } from './captured-input-presentation.js';
+import { jsonSha256, sha256 } from '../shared/digest.js';
+import { sameNativeIdentity } from './native-identity.js';
 import type { Store } from './store.js';
 import { validateModelChoice, writeConversationModelChoice, type ModelChoiceInput } from './model-choice.js';
 import {
     inputDeliveryCheckStopped, rolePresentationStage, type ConversationView, type RelationView, type NativeRegistration, type NativeIdentity,
-    type NativeLifecycle, type InteractionEvent, type DraftReceipt, type InputOptions, type InputReceipt
+    type NativeLifecycle, type InteractionEvent, type DraftReceipt, type InputOptions, type InputReceipt, type IndependentConversationOptions
 } from './interaction-types.js';
 import { captureNativeProviderActivity } from '../pi/native-provider-activity.js';
-import { recoverInterruptedMergeDiagnostic } from './consumed-wait.js';
+import { recoverInterruptedWait, supersedeInterruptedWait } from './consumed-wait.js';
 import { prepareInputQueue, assertInputQueueCapacity } from './input-queue.js';
+import { directChangeOwner, directOwnerBinding, ownerFeedback } from './owner-change-feedback.js';
 import { assertGoalCompletionReviewInput, type GoalCompletionReviewInput } from './goal-evidence.js';
-import { sameJson } from '../shared/values.js';
+import { isUuid, sameJson } from '../shared/values.js';
+import { boundedSqlString } from './sql-bounds.js';
 function validCancelledSendPreview(preview: unknown): preview is string {
     return typeof preview === 'string' && preview.length > 0 && preview.length <= 160 &&
         !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/u.test(preview);
@@ -51,11 +60,18 @@ export class Interactions {
         inputId: string;
         registration: NativeRegistration;
         text: string;
+        roleInput?: string;
         comparison?: PreparedContextComparison;
     }>();
+    private readonly roleMessages = new WeakMap<NativeRegistration, Map<string, {
+        message: Parameters<typeof singleText>[0];
+        stamp: string;
+    }>>();
     private live = new Map<string, NativeRegistration>();
     private providerActivity = new WeakMap<NativeRegistration, import('../pi/native-provider-activity.js').NativeProviderActivity>();
     private listeners = new Set<(event: InteractionEvent) => void>();
+    private firstTitleInput?: StatementSync;
+    private managedTitleSource?: StatementSync;
     constructor(private store: Store, private assertOpen: () => void, private stateRoot?: string, private admit: (cid: string) => void = () => {}) {
     }
     private ensure(id: string) {
@@ -65,19 +81,13 @@ export class Interactions {
         this.store.run('INSERT OR IGNORE INTO conversation_relations(child) VALUES(?)', id);
         this.store.run('INSERT OR IGNORE INTO conversation_views(conversation) VALUES(?)', id);
     }
-    create(options: {
-        projectId?: string | null;
-    } = {}): ConversationView {
+    create(options: IndependentConversationOptions = {}): ConversationView {
         return this.createInitialized(options);
     }
-    createWithModelChoice(options: {
-        projectId?: string | null;
-    }, choice: ModelChoiceInput, assertCurrent: () => void): ConversationView {
+    createWithModelChoice(options: IndependentConversationOptions, choice: ModelChoiceInput, assertCurrent: () => void): ConversationView {
         return this.createInitialized(options, validateModelChoice(choice), assertCurrent);
     }
-    private createInitialized(options: {
-        projectId?: string | null;
-    }, choice?: ModelChoiceInput, assertCurrent?: () => void): ConversationView {
+    private createInitialized(options: IndependentConversationOptions, choice?: ModelChoiceInput, assertCurrent?: () => void): ConversationView {
         this.assertOpen();
         const project = options.projectId ?? null;
         if (project !== null && !this.store.one('SELECT id FROM projects WHERE id=?', project))
@@ -87,6 +97,8 @@ export class Interactions {
             assertCurrent?.();
             this.store.run('INSERT INTO conversations VALUES(?,?,NULL,0,?)', id, project, 'IDLE');
             this.ensure(id);
+            if (options.initialDraft !== undefined)
+                this.draft({ conversationId: id, expectedRevision: 0, text: options.initialDraft });
             if (choice)
                 writeConversationModelChoice(this.store, id, choice, 0);
         });
@@ -94,39 +106,64 @@ export class Interactions {
     }
     list(): ConversationView[] {
         this.assertOpen();
-        return this.store.all(`${conversationViewRows} ORDER BY c.rowid`).map(row => this.projectView(row)).filter(view => !view.deleted);
+        const views = this.store.all(`${conversationViewRows} ORDER BY c.rowid`).map(row => this.projectView(row)).filter(view => !view.deleted);
+        this.labelRequests(views);
+        return views;
     }
-    private requestLabel(id: string, project: string | null, work: string | null): string | undefined {
-        const first = this.store.one(`SELECT i.id,i.source,i.text,s.rowid AS sourceOrder,
+    private labelRequests(views: ConversationView[]) {
+        const unnamed = new Map(views.filter(view => !view.role && !view.userLabel).map(view => [view.conversationId, view]));
+        if (!unnamed.size) return;
+        const bound = [...unnamed.values()].filter(view => view.workId && view.projectId !== null).map(view => view.conversationId);
+        const managed = new Map<string, { text: string; sourceOrder: number }>();
+        if (bound.length) {
+            const owners = this.managedTitleSource ??= this.store.db.prepare(`SELECT s.conversation,w.project,substr(s.raw,1,4096) AS text,s.rowid AS sourceOrder
+                FROM change_state c JOIN works w ON w.id=c.work JOIN sources s ON s.id=w.source
+                WHERE s.conversation IN (SELECT value FROM json_each(?)) AND ${directOwnerBinding}
+                GROUP BY s.conversation,w.project HAVING count(*)=1`);
+            for (const row of owners.iterate(JSON.stringify(bound))) {
+                const id = row.conversation as string;
+                if (unnamed.get(id)?.projectId === row.project)
+                    managed.set(id, { text: row.text as string, sourceOrder: row.sourceOrder as number });
+            }
+        }
+        // Stream one original input per conversation. Whitespace normalization and
+        // goal attribution need the original text before shortening the title.
+        const inputs = this.firstTitleInput ??= this.store.db.prepare(`SELECT ids.value AS conversation,i.id,i.source,i.text,s.rowid AS sourceOrder,
             CASE WHEN length(CAST(i.data AS BLOB))<=65536 AND length(CAST(i.text AS BLOB))<=131072 AND s.raw=i.text
                 AND json_valid(i.data) AND json_valid(s.origin) THEN
                 CASE WHEN json_extract(s.origin,'$.kind')='owner-conversation-input'
                 THEN json_extract(i.data,'$.ownerGoalStart') END
             END AS goalStart,
             CASE WHEN length(CAST(s.origin AS BLOB))<=65536 AND json_valid(s.origin)
-                THEN json_extract(s.origin,'$.kind') END AS sourceKind FROM conversation_inputs i
+                THEN json_extract(s.origin,'$.kind') END AS sourceKind
+            FROM json_each(?) ids LEFT JOIN conversation_inputs i ON i.rowid=(
+                SELECT rowid FROM conversation_inputs WHERE conversation=ids.value AND text IS NOT NULL ORDER BY rowid LIMIT 1)
             LEFT JOIN sources s ON s.id=i.source AND s.conversation=i.conversation
-            WHERE i.conversation=? AND i.text IS NOT NULL ORDER BY i.rowid LIMIT 1`, id);
-        const managed = work && project !== null ? this.store.one(`SELECT substr(s.raw,1,4096) AS text, s.rowid AS sourceOrder
-            FROM works w JOIN change_state c ON c.work=w.id JOIN sources s ON s.id=w.source
-            WHERE w.id=? AND w.project=? AND s.conversation=? AND CASE WHEN json_valid(s.origin) THEN
-                json_extract(s.origin,'$.kind')='owner-conversation-change' AND json_extract(s.origin,'$.conversationId')=? END`,
-            work, project, id, id) : undefined;
-        if (managed && (!first || first.sourceOrder !== null && managed.sourceOrder < first.sourceOrder)) {
-            const title = managed.text.replace(/[\s\x00-\x1f\x7f-\x9f]+/gu, ' ').trim();
-            if (title) return Array.from(title).slice(0, 80).join('');
+        `);
+        for (const row of inputs.iterate(JSON.stringify([...unnamed.keys()]))) {
+            const id = row.conversation as string, view = unnamed.get(id)!, owner = managed.get(id);
+            if (owner && (row.text === null || row.sourceOrder !== null && owner.sourceOrder < Number(row.sourceOrder))) {
+                const title = owner.text.replace(/[\s\x00-\x1f\x7f-\x9f]+/gu, ' ').trim();
+                if (title) {
+                    view.label = Array.from(title).slice(0, 80).join('');
+                    continue;
+                }
+            }
+            if (typeof row.text !== 'string') continue;
+            const objective = row.goalStart ? readOriginalGoalObjective(this.store, id, {
+                id: row.id as string, source: row.source as string, text: row.text, goalStart: row.goalStart as string
+            }) : row.sourceKind === 'goal-continuation' ? readGeneratedGoalObjective(this.store, id, row.id as string)?.objective : undefined;
+            if (objective) view.label = Array.from(objective.replace(/[\s\x00-\x1f\x7f-\x9f]+/gu, ' ').trim()).slice(0, 80).join('');
+            else if (row.sourceKind !== 'goal-continuation') view.label = row.text.replace(/[\s\x00-\x1f\x7f-\x9f]+/gu, ' ').slice(0, 80);
         }
-        const objective = first?.goalStart ? readOriginalGoalObjective(this.store, id, first)
-            : first?.sourceKind === 'goal-continuation' ? readGeneratedGoalObjective(this.store, id, first.id)?.objective : undefined;
-        if (objective) return Array.from(objective.replace(/[\s\x00-\x1f\x7f-\x9f]+/gu, ' ').trim()).slice(0, 80).join('');
-        if (first?.sourceKind === 'goal-continuation') return;
-        return first?.text?.replace(/[\s\x00-\x1f\x7f-\x9f]+/gu, ' ').slice(0, 80);
     }
     inspect(id: string): ConversationView {
         this.assertOpen();
         const row = this.store.one(`${conversationViewRows} WHERE c.id=?`, id);
         if (!row) throw new Error('Unknown conversation');
-        return this.projectView(row);
+        const view = this.projectView(row);
+        this.labelRequests([view]);
+        return view;
     }
     private projectView(row: Record<string, any>): ConversationView {
         if (row.state_id === null || row.relation_id === null || row.view_id === null) {
@@ -136,7 +173,7 @@ export class Interactions {
         const data = JSON.parse(row.data);
         const roleTitle = data.role ? data.role + (data.purpose ? ' · ' + data.purpose : '') : undefined;
         const label = roleTitle ? (data.userLabel ? `${roleTitle} · ${data.userLabel}` : roleTitle)
-            : data.userLabel || (this.requestLabel(row.id, row.project, row.work) ?? (row.project ? 'Investigation' : 'Control conversation'));
+            : data.userLabel || (row.project ? 'Investigation' : 'Control conversation');
         const roleStage = rolePresentationStage(data.role, data.roleStage);
         return {
             conversationId: row.id, label, ...(data.userLabel ? { userLabel: data.userLabel } : {}),
@@ -253,7 +290,7 @@ export class Interactions {
         this.assertOpen();
         this.ensure(options.conversationId);
         if (Buffer.byteLength(options.text) > 512 * 1024)
-            throw new Error('Draft exceeds512KiB; retain editor and shorten explicitly');
+            throw new Error('Draft exceeds 512 KiB. Shorten it in the editor before saving.');
         const row = this.store.one('SELECT * FROM conversation_views WHERE conversation=?', options.conversationId);
         if (row.draft_revision !== options.expectedRevision)
             throw new Error('Draft revision conflict; keep current editor text');
@@ -305,6 +342,11 @@ export class Interactions {
             this.parent({ childId: c.conversationId, parentId: parent, expectedRevision: 0 });
         return this.store.tx(() => {
             const initialInputId = randomUUID();
+            // Binding the input ends the pre-allocation window. Commit both
+            // facts together before the caller can request capacity.
+            this.store.run(`UPDATE role_launches SET data=json_remove(data,'$.pendingRoleInput')
+                WHERE id=? AND run=? AND work=? AND status='CREATED' AND json_extract(data,'$.pendingRoleInput')=run`,
+                options.launchId, options.runId, w.id);
             this.store.run('UPDATE conversations SET generation=1,state=? WHERE id=?', 'QUEUED', c.conversationId);
             this.store.run('UPDATE conversation_state SET work=?,resource=?,data=? WHERE conversation=?', w.id, 'QUEUED',
                 JSON.stringify({
@@ -324,41 +366,46 @@ export class Interactions {
         if (!this.live.has(conversationId))
             reconcileTerminalRoleInput(this.store, conversationId, generation);
     }
+    /** Commit the producer outcome and conversation disposition together.
+     * Listeners can only observe the committed state. */
     cleanup(identity: NativeIdentity, receipt: {
         cleanup: string;
         settled: boolean;
-    }) {
-        const c = this.store.one('SELECT generation FROM conversations WHERE id=?', identity.conversationId),
-            s = this.store.one('SELECT work,data FROM conversation_state WHERE conversation=?', identity.conversationId);
-        if (!c || c.generation !== identity.generation || s.work !== identity.workId || JSON.parse(s.data).runId !== identity.runId)
-            return;
-        const clean = receipt.settled && ['removed', 'not-allocated', 'unbound'].includes(receipt.cleanup);
-        this.store.run('UPDATE conversation_state SET resource=?,data=? WHERE conversation=?',
-            clean && !nativeInputRecoveryRequired(this.store, identity.conversationId)
-                ? 'IDLE'
-                : 'UNKNOWN',
-            JSON.stringify({ ...JSON.parse(s.data), cleanup: receipt }), identity.conversationId);
-        if (clean) this.store.tx(() => this.reconcileTerminalRoleInput(identity.conversationId, identity.generation));
-        this.emit({ conversationId: identity.conversationId, generation: identity.generation, type: 'cleanup', data: receipt });
+    }, settleProducer?: () => 'WAITING' | 'IDLE') {
+        const committed = this.store.tx(() => {
+            const resource = settleProducer?.() ?? 'IDLE';
+            const state = this.store.one(`SELECT s.data FROM conversation_state s JOIN conversations c ON c.id=s.conversation
+                WHERE c.id=? AND c.generation=? AND s.work=?`, identity.conversationId, identity.generation, identity.workId);
+            const data = state && JSON.parse(state.data);
+            if (data?.runId !== identity.runId) return false;
+            const clean = receipt.settled && ['removed', 'not-allocated', 'unbound'].includes(receipt.cleanup);
+            this.store.run('UPDATE conversation_state SET resource=?,data=? WHERE conversation=?',
+                clean && !nativeInputRecoveryRequired(this.store, identity.conversationId) ? resource : 'UNKNOWN',
+                JSON.stringify({ ...data, cleanup: receipt }), identity.conversationId);
+            if (clean && data.explicitContinuation?.newRunId === identity.runId)
+                supersedeInterruptedWait(this.store, identity.conversationId, identity.workId, identity.initialInputId, identity.runId);
+            if (clean) this.reconcileTerminalRoleInput(identity.conversationId, identity.generation);
+            return true;
+        });
+        if (committed) this.emit({ conversationId: identity.conversationId, generation: identity.generation, type: 'cleanup', data: receipt });
     }
     project(options: {
         conversationId: string;
-        projectId: string;
+        projectId: string | null;
         expectedGeneration: number;
     }) {
         this.assertOpen();
+        const queue = prepareInputQueue(this.store, options.conversationId);
         return this.store.tx(() => {
             assertConversationExecutable(this.store, options.conversationId);
             const view = this.inspect(options.conversationId),
                 state = this.store.one('SELECT data FROM conversation_state WHERE conversation=?', view.conversationId),
                 data = JSON.parse(state.data);
             if (view.archived || view.generation !== options.expectedGeneration || view.state !== 'IDLE' || this.live.has(view.conversationId) ||
-                data.continuationAuthorized ||
-                this.store.one("SELECT id FROM conversation_inputs WHERE conversation=? AND state IN ('QUEUED','NATIVE_PENDING','RECONCILIATION_REQUIRED','INITIAL_RESERVED')",
-                    view.conversationId) ||
+                data.continuationAuthorized || queue.pending.length ||
                 this.store.one("SELECT id FROM conversation_dependencies WHERE waiting=? AND state='PENDING'", view.conversationId))
                 throw new Error('PROJECT_SCOPE_UNAVAILABLE: requires exact idle reconciled conversation');
-            if (!this.store.one('SELECT id FROM projects WHERE id=?', options.projectId))
+            if (options.projectId !== null && !this.store.one('SELECT id FROM projects WHERE id=?', options.projectId))
                 throw new Error('Unknown registered project');
             if (view.projectId === options.projectId)
                 return view;
@@ -366,6 +413,7 @@ export class Interactions {
                 .filter(hold => hold.settlementUnconfirmed).map(hold => hold.reason);
             if (unsettled.length)
                 throw new ConversationLifecycleHeld(unsettled);
+            queue.assertCurrent();
             const source = randomUUID(),
                 transition = {
                     sourceId: source, conversationId: view.conversationId, priorProjectId: view.projectId, projectId: options.projectId,
@@ -378,6 +426,39 @@ export class Interactions {
                 view.conversationId);
             return this.inspect(view.conversationId);
         });
+    }
+    /** Project selection advances generation even before the first request.
+     * Other generation changes must never qualify as initial owner setup. */
+    onlyProjectSelections(view: ConversationView): boolean {
+        if (view.generation === 0)
+            return true;
+        if (!view.projectId || !Number.isSafeInteger(view.generation) || view.generation < 1)
+            return false;
+        const rows = this.store.db.prepare(`SELECT id,${boundedSqlString('origin', 1024)} AS origin,
+            ${boundedSqlString('raw', 2048)} AS raw FROM sources WHERE conversation=?
+            AND CASE WHEN json_valid(origin) THEN json_extract(origin,'$.kind')='owner-scope-transition' END ORDER BY rowid`);
+        let generation = 0, previous;
+        for (const row of rows.iterate(view.conversationId)) {
+            if (typeof row.origin !== 'string' || typeof row.raw !== 'string' || !isUuid(row.id))
+                return false;
+            const origin = JSON.parse(row.origin);
+            let transition;
+            try { transition = JSON.parse(row.raw); }
+            catch { return false; }
+            if (origin.uid !== process.getuid?.() || !isUuid(origin.event) || transition?.sourceId !== row.id ||
+                transition.conversationId !== view.conversationId || transition.priorWorkId !== null ||
+                transition.fromGeneration !== generation || transition.toGeneration !== generation + 1 ||
+                typeof transition.projectId !== 'string' || !transition.projectId || transition.projectId === transition.priorProjectId ||
+                (previous ? transition.priorProjectId !== previous.projectId :
+                    transition.priorProjectId !== null && typeof transition.priorProjectId !== 'string'))
+                return false;
+            previous = transition;
+            generation++;
+        }
+        if (generation !== view.generation || previous?.projectId !== view.projectId)
+            return false;
+        const state = this.store.one('SELECT data FROM conversation_state WHERE conversation=?', view.conversationId);
+        return !!state && sameJson(previous, JSON.parse(state.data).scopeTransition);
     }
     scroll(options: {
         conversationId: string;
@@ -494,8 +575,8 @@ export class Interactions {
         goalId: string;
         revision: number;
         completionReview?: GoalCompletionReviewInput;
-    }): InputReceipt {
-        return this.enqueue(options, undefined, undefined, undefined, generated);
+    }, accept?: (receipt: InputReceipt) => void): InputReceipt {
+        return this.enqueue(options, undefined, undefined, undefined, generated, accept);
     }
     /** Trusted owner entry: commit its synchronous state transition with the input. */
     enqueueOwnerEntry(options: InputOptions, accept: (receipt: InputReceipt) => void): InputReceipt {
@@ -509,12 +590,12 @@ export class Interactions {
         this.assertOpen();
         this.assertInputReady(options.conversationId);
         if (!options.text.trim())
-            throw new Error('Input must be nonempty and at most512KiB');
+            throw new Error('Input must be nonempty and at most 512 KiB');
         if (generated?.completionReview !== undefined) {
             if (actor || captured) throw Error('Goal completion review cannot acquire owner or agent file-context authority');
             assertGoalCompletionReviewInput(options.text, generated.completionReview, generated);
         } else if (Buffer.byteLength(options.text) > 512 * 1024) {
-            throw new Error('Input must be nonempty and at most512KiB');
+            throw new Error('Input must be nonempty and at most 512 KiB');
         }
         if (options.attachments?.length)
             throw new Error('Attachments require owned capture receipt before dispatch');
@@ -618,7 +699,7 @@ export class Interactions {
     /** Caller holds the store transaction. Handled failure is not successful delivery. */
     settleManualInput(runId: string): boolean {
         const run = this.store.one('SELECT * FROM runs WHERE id=?', runId);
-        if (!run || run.phase !== 'SETTLED' || run.reservation !== 'consumed')
+        if (!run || run.phase !== 'SETTLED')
             return false;
         let proof: any;
         try {
@@ -630,32 +711,32 @@ export class Interactions {
         if (!proof || typeof proof !== 'object')
             return false;
         const declared = proof.manualAction, action = declared?.kind ?? proof.nativeManualAttempted;
-        if (proof.kind !== 'ordinary-conversation' || proof.outcome !== 'unavailable' ||
-            !['removed', 'not-allocated', 'unbound'].includes(proof.cleanup) || !['compact', 'navigate-tree'].includes(action) ||
+        const shell = declared?.kind === 'bash';
+        const interrupted = proof.outcome === 'interrupted';
+        const attempted = hasNativeInputAttempt(proof);
+        if (proof.kind !== 'ordinary-conversation' || proof.outcome !== 'unavailable' && !interrupted ||
+            !['removed', 'not-allocated', 'unbound'].includes(proof.cleanup) || !shell && !['compact', 'navigate-tree'].includes(action) ||
+            (shell || interrupted) && attempted ||
+            run.reservation !== 'consumed' && (attempted || !manualReservationRefunded(this.store, run)) ||
             typeof proof.initialInputId !== 'string' || (proof.nativeManualAttempted !== undefined && proof.nativeManualAttempted !== action))
             return false;
-        const input = this.store.one('SELECT i.*,s.conversation AS source_conversation,s.origin AS source_origin,s.raw AS source_raw FROM conversation_inputs i JOIN sources s ON s.id=i.source WHERE i.id=?',
-            proof.initialInputId);
-        if (!input || input.state !== 'INITIAL_RESERVED' || input.mode !== 'manual' || input.work !== run.work ||
-            input.conversation !== proof.conversation || input.source_conversation !== input.conversation)
+        const input = this.store.one('SELECT * FROM conversation_inputs WHERE id=?', proof.initialInputId);
+        if (!input || input.state !== 'INITIAL_RESERVED' || input.work !== run.work ||
+            input.conversation !== proof.conversation || input.text !== proof.raw)
             return false;
-        let data: any, origin: any;
+        let data: any;
         try {
             data = JSON.parse(input.data);
-            origin = JSON.parse(input.source_origin);
         }
         catch {
             return false;
         }
-        if (!data || !origin || typeof data !== 'object' || typeof origin !== 'object')
+        if (!data?.manual || data.manual.kind !== action || !matchesManualInput(this.store, input, declared ?? data.manual) ||
+            this.store.all("SELECT id FROM runs WHERE json_extract(data,'$.initialInputId')=?", input.id).length !== 1)
             return false;
-        const raw = JSON.stringify(data.manual);
-        if (!data.manual || data.manual.kind !== action || (declared !== undefined && JSON.stringify(declared) !== raw) ||
-            origin.kind !== 'owner-native-history-action' || origin.action !== data.manual.kind || raw !== input.text || raw !== input.source_raw ||
-            raw !== proof.raw || this.store.all("SELECT id FROM runs WHERE json_extract(data,'$.initialInputId')=?", input.id).length !== 1)
-            return false;
+        const kind = interrupted ? 'cancelled-before-dispatch' : 'handled-failed-attempt';
         this.store.run('UPDATE conversation_inputs SET state=?,data=? WHERE id=?', 'CONSUMED',
-            JSON.stringify({ ...data, manualSettlement: { kind: 'handled-failed-attempt', runId, outcome: proof.outcome, cleanup: proof.cleanup } }),
+            JSON.stringify({ ...data, manualSettlement: { kind, runId, outcome: proof.outcome, cleanup: proof.cleanup } }),
             input.id);
         return true;
     }
@@ -702,9 +783,7 @@ export class Interactions {
                         ordinary ? 'RECONCILIATION_REQUIRED' : 'QUEUED', row.conversation);
                     if (proof.initialInputId && !proof.outcome) {
                         if (ordinary) {
-                            const attempted = ['nativePromptAttempted', 'nativeInputObserved', 'modelDispatchAttempted', 'nativeManualAttempted',
-                                'nativeUserBashAttempted', 'interruptedInputRetry']
-                                .some(key => Object.hasOwn(proof, key) && proof[key] !== false);
+                            const attempted = hasNativeInputAttempt(proof);
                             this.store.run(`UPDATE conversation_inputs
                                 SET state=CASE WHEN state='CONSUMED' OR ? THEN 'RECONCILIATION_REQUIRED' ELSE 'QUEUED' END
                                 WHERE id=? AND conversation=? AND work=? AND state IN ('INITIAL_RESERVED','CONSUMED','QUEUED')`,
@@ -717,7 +796,7 @@ export class Interactions {
                     this.store.run('UPDATE conversation_state SET resource=? WHERE conversation=?', resource, row.conversation);
                     if (ordinary && resource === 'IDLE' && data.explicitContinuation?.newRunId === run.id &&
                         typeof proof.initialInputId === 'string')
-                        recoverInterruptedMergeDiagnostic(this.store, row.conversation, run.work, proof.initialInputId, run.id);
+                        recoverInterruptedWait(this.store, row.conversation, run.work, proof.initialInputId, run.id);
                 });
             }
         }
@@ -743,10 +822,18 @@ export class Interactions {
             SELECT id,conversation,raw,CASE WHEN json_valid(origin) THEN json_extract(origin,'$.kind') END AS kind
             FROM sources
         ) source ON source.id=i.source AND d.source=i.source AND i.conversation=d.conversation` : '';
-        return this.store.all(`SELECT d.*,i.text,i.id AS input_id,i.source${origin} FROM conversation_directions d
+        const owner = directChangeOwner(this.store, work);
+        const directions = this.store.all(`SELECT d.*,i.text,i.id AS input_id${origin} FROM conversation_directions d
             JOIN conversation_state s ON s.conversation=d.conversation
-            JOIN conversation_inputs i ON i.id=json_extract(d.data,'$.inputId')
-            ${sourceJoin} WHERE json_extract(d.data,'$.affectedWorkId')=? ORDER BY d.rowid`, work).map(row => ({ ...row, data: JSON.parse(row.data) }));
+            LEFT JOIN conversation_inputs i ON i.id=json_extract(d.data,'$.inputId')
+            ${sourceJoin} WHERE json_extract(d.data,'$.affectedWorkId')=?
+                OR (d.conversation=? AND json_extract(d.data,'$.affectedGeneration')>?)
+            ORDER BY d.rowid`, work, owner?.conversation ?? null, owner?.generation ?? null);
+        return directions.flatMap(row => {
+            if (!row.input_id) throw Error('Original direction input unavailable');
+            const input = { ...row, data: JSON.parse(row.data) };
+            return input.data.affectedWorkId === work ? input : ownerFeedback(this.store, work, owner!.project, input) ?? [];
+        });
     }
     private clearedMatches(inputId: string, cleared: {
         steering: unknown[];
@@ -836,22 +923,27 @@ export class Interactions {
                 throw new Error('Queued input generation changed; explicit reconciliation required');
             if (attempt.settling || this.routing.get(id) !== attempt || this.live.get(id) !== registration || !this.matches(registration.identity) ||
                 view.state !== 'RUNNING' || view.generation !== input.generation || view.workId !== registration.identity.workId ||
-                current?.state !== 'QUEUED' || current.source !== input.source || current.text !== input.text || current.data !== input.data)
+                current?.state !== 'QUEUED' || current.mode !== input.mode || current.source !== input.source ||
+                current.text !== input.text || current.data !== input.data)
                 return;
-            assertCapturedInputRun(this.store, input.id, registration.identity, 'live', prepared.comparison);
-            const run = this.store.one('SELECT data FROM runs WHERE id=?', registration.identity.runId);
-            if (!run)
-                throw new Error('Native input run identity unavailable');
-            const runData = JSON.parse(run.data), context = JSON.parse(input.data).context;
+            const { data: runData } = assertCapturedInputRun(this.store, input.id, registration.identity, 'live', prepared.comparison);
+            const context = JSON.parse(input.data).context;
+            const route = {
+                inputId: input.id, sourceId: input.source, generation: input.generation,
+                ...(context ? { context } : {}), ...(prepared.comparison ? { comparison: prepared.comparison } : {})
+            };
+            const routes = runData.routedInputs ?? [];
+            const roleInput = registration.identity.launchId
+                ? this.roleInputStamp(registration.identity, input.id, 'QUEUED', routes.length, route, text) : undefined;
             this.store.run('UPDATE runs SET data=? WHERE id=?', JSON.stringify({
-                ...runData, routedInputs: [...(runData.routedInputs ?? []), {
-                    inputId: input.id, sourceId: input.source,
-                    generation: input.generation, ...(context ? { context } : {}), ...(prepared.comparison ? { comparison: prepared.comparison } : {})
-                }]
+                ...runData, routedInputs: [...routes, route]
             }), registration.identity.runId);
             attempt.phase = 'delivering';
             this.nativePending.set(id, input.id);
-            this.queuedText.set(id, { inputId: input.id, registration, text, ...(prepared.comparison ? { comparison: prepared.comparison } : {}) });
+            this.queuedText.set(id, {
+                inputId: input.id, registration, text, ...(roleInput ? { roleInput } : {}),
+                ...(prepared.comparison ? { comparison: prepared.comparison } : {})
+            });
             this.store.run('UPDATE conversation_inputs SET state=? WHERE id=?', 'NATIVE_PENDING', input.id);
             attempt.sdkTail = input.mode === 'follow-up' ? registration.session.followUp(text) : registration.session.steer(text);
             const disposition = await attempt.sdkTail;
@@ -956,6 +1048,53 @@ export class Interactions {
                 this.clearPending(registration.identity);
         }
     }
+    private roleInputStamp(actor: NativeIdentity, inputId: string, state: 'QUEUED' | 'CONSUMED', index: number, route: unknown, text: string) {
+        const { row, origin, value } = inspectCapturedInputSource(this.store, inputId);
+        if (origin.kind !== 'owner-conversation-input') return;
+        const revision = actor.directionRevision + index + 1;
+        const record = this.store.one(`SELECT d.data FROM conversation_directions d
+            JOIN sources s ON s.id=d.source AND s.conversation=d.conversation
+            WHERE d.conversation=? AND d.revision=? AND d.source=?`, actor.conversationId, revision, row.source);
+        const direction = record && JSON.parse(record.data);
+        const { state: observed, ...input } = row;
+        if (!direction || origin.uid !== process.getuid?.() || (!value && row.source_raw !== row.text) ||
+            observed !== state || row.generation !== actor.generation || row.work !== actor.workId || row.conversation !== actor.conversationId ||
+            !['steer', 'follow-up'].includes(row.mode) || direction.inputId !== inputId ||
+            direction.affectedWorkId !== actor.workId || direction.affectedRunId !== actor.runId ||
+            direction.affectedGeneration !== actor.generation || direction.classification !== 'unknown' || direction.effectHold !== true)
+            throw Error('Original role input source changed before continuation');
+        return jsonSha256([actor, input, revision, record.data, route, sha256(text)]);
+    }
+    /** A live role can answer its own delivered questions. Its original task
+     * snapshot and every effect hold still apply to writes and settlement. */
+    roleContinuationInputs(actor: NativeIdentity, manager: NativeRegistration['sessionManager']): string[] {
+        const live = this.live.get(actor.conversationId);
+        const delivered = live && this.roleMessages.get(live);
+        if (!delivered?.size) return [];
+        if (!live || !actor.launchId || live.sessionManager !== manager || !sameNativeIdentity(actor, live.identity))
+            throw Error('Original role session changed before continuation');
+        const ids = [...delivered.keys()];
+        const { data } = assertCapturedInputRun(this.store, ids[0]!, actor, 'role-continuation');
+        const state = this.store.one('SELECT resource,native_id,direction FROM conversation_state WHERE conversation=?', actor.conversationId);
+        if (state.resource !== 'RUNNING' || state.direction !== actor.directionRevision + ids.length ||
+            state.native_id !== manager.getSessionId() || data.nativeSessionId !== state.native_id ||
+            data.historyRef !== manager.getSessionFile() || !Array.isArray(data.routedInputs) || data.routedInputs.length !== ids.length)
+            throw Error('Original role input history changed before continuation');
+        let index = 0;
+        for (const entry of manager.getBranch()) {
+            const id = ids[index];
+            if (!id) break;
+            const { message, stamp } = delivered.get(id)!;
+            if (entry.type !== 'message' || entry.message !== message) continue;
+            const text = singleText(message);
+            if (message.role !== 'user' || text === undefined ||
+                this.roleInputStamp(actor, id, 'CONSUMED', index, data.routedInputs[index], text) !== stamp)
+                throw Error('Consumed role input changed before continuation');
+            index++;
+        }
+        if (index !== ids.length) throw Error('Consumed role input missing from the original branch');
+        return ids;
+    }
     private nativeBoundary(identity: NativeIdentity, message?: Extract<NativeRegistration['session']['messages'][number], { role: 'user' }>) {
         const id = identity.conversationId;
         if (!this.matches(identity))
@@ -979,6 +1118,12 @@ export class Interactions {
             this.nativePending.delete(id);
             this.queuedText.delete(id);
             this.store.run('UPDATE conversation_inputs SET state=? WHERE id=?', 'CONSUMED', pending);
+            if (message && queued?.inputId === pending && queued.roleInput && singleText(message) === queued.text &&
+                this.live.get(id) === queued.registration) {
+                const delivered = this.roleMessages.get(queued.registration) ?? new Map();
+                delivered.set(pending, { message, stamp: queued.roleInput });
+                this.roleMessages.set(queued.registration, delivered);
+            }
             if (message && queued?.inputId === pending && queued.comparison)
                 observeCapturedInputPresentation(this.store, identity, queued.registration.sessionManager, message, queued.text, queued.comparison);
             this.inputConsumed(identity);

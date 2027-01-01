@@ -1,31 +1,39 @@
+import { assignmentProjects, isDelegationLimit, isOwnerRecoveryReason } from '../shared/delegation.js';
+import { ProjectDirectoryUnavailable, projectDirectoryDigest, requireProjectDirectory, type ProjectDirectory, type ProjectSourceIdentity } from '../shared/project-directory.js';
+import { manualOrigin, matchesManualInput, requireShellHistory, type ManualAction } from './manual-input.js';
 import { quarantineUnreferencedInputs } from './input-orphans.js';
 import { settleWithCapacity } from './capacity-settlement.js';
 import { configuredProviderRequestLimit, configuredResponseTimeoutMs } from '../workflow/execution-bounds.js';
 import { defaultDevelopmentPolicy } from './development-allowance.js';
 import { prepareReviewedFolderCopy, folderCopyReceipts, FolderCopyRefused, destinationWithin, type FolderCopyReceipt } from './reviewed-folder-copy.js';
 import {
-    captureInterruptedOrdinaryDialog, inspectCoordinationNoticePresentation, inspectDelegatedWaitDialogs, inspectDelegatedWaitWork,
-    inspectRecordedDelegatedResults
+    captureInterruptedOrdinaryDialog, inspectCoordinationNoticePresentation, inspectDelegatedWaitDialogs, linkedRoleForNotice,
+    inspectDelegatedWaitWork, inspectRecordedDelegatedResults, inspectConversationStartupFailure, inspectConversationResult,
+    inspectConversationResultDetail, inspectConversationRequestFailure, inspectConversationResponseFailure,
+    inspectRetainedConversationCompletion, inspectRetainedConversationInterruption
 } from './conversation-results.js';
 import { currentAssignmentResultId } from './assignment-result-attempt.js';
 import { isDeepStrictEqual } from 'node:util';
-import type { ConversationView } from './interaction-types.js';
+import type { ConversationView, IndependentConversationOptions } from './interaction-types.js';
 import { modelContextFailureCode, type ModelContextFailureCode } from '../pi/context-budget-error.js';
 import { SourceSnapshotProposals, type SourceSnapshotPreparationControls } from './source-snapshot-proposals.js';
 import { SourceSnapshotActions } from './source-snapshot-actions.js';
 import type { SourceSnapshotRecordPage } from './source-snapshot-records.js';
 import { captureSourceGitRoute, retainSourceGitRoute } from '../effects/source-policy.js';
 import { originalFailedWaitOutcome, ordinaryWaitDiagnosticDigest, ordinaryWaitDiagnosticInputDigest, assertOrdinaryWaitDiagnosticCurrent } from './original-wait-outcome.js';
-import { inspectQueuedAssignmentCancellation, type QueuedAssignmentCancellationInput } from './queued-assignment-cancellation.js';
+import { inspectQueuedAssignmentCancellation, queuedInvestigationStart, type QueuedAssignmentInput } from './queued-assignment-recovery.js';
 import { inspectEffectAssignmentObligations } from './effect-assignment-provenance.js';
 import { settleRecoveredEffectAssignment } from './effect-assignment-settlement.js';
 import { NativeMergeSourceChanged } from '../platform/github-merge-session.js';
+import type { MergeCredential } from './merge-types.js';
 import { inspectAssignedWorkObligations } from './assigned-work-provenance.js';
 import { reconcileCompletedAssignmentResults, reconcileInterruptedGovernedAssignments } from './assignment-result-reconciliation.js';
-import { inspectPendingInputs } from './input-recovery.js';
-import { prepareInputQueue } from './input-queue.js';
-import { queuedWaitContinuation, withdrawUndispatchedMergeDiagnostic } from './consumed-wait.js';
-import { explicitWaitResultPrefix } from './wait-input.js';
+import { changedReplyReady, inspectPendingInputs } from './input-recovery.js';
+import { assignedChangeId } from './assignment-recovery-history.js';
+import { carriedOwnerDelivery, hasPendingOwnerInput, prepareInputQueue } from './input-queue.js';
+import { queuedWaitContinuation, withdrawUndispatchedWaitDiagnostic } from './consumed-wait.js';
+import type { PublicationDiagnostic } from './publication-wait.js';
+import { explicitWaitResultPrefix, latestWaitResult } from './wait-input.js';
 import { acceptedWaitDirection } from './wait-direction.js';
 import { inspectInterruptedInputRetry, interruptedRuntimeMatches, openInterruptedNativePreview } from './interrupted-native-preview.js';
 import { readCapturedInputPresentation, readNativeInputPresentation } from './captured-input-presentation.js';
@@ -33,56 +41,59 @@ import { inspectConversationProgress, inspectConversationWait } from './conversa
 import { inspectStartupCleanupRecovery, assertStartupCleanupSnapshot, assertUniqueStartupJournal } from './startup-cleanup-recovery.js';
 import { createRejectionMatchesScope, validCreateRejectionEvidence } from '../execution/create-rejection.js';
 import { conversationLanguage, writeConversationLanguage } from './conversation-language.js';
-import { captureGovernedAssignmentInput, consumeGovernedAssignmentInput, effectiveAssignmentAuthority, propagateRecoveredOwnerSources } from './assignment-authority.js';
+import {
+    captureGovernedAssignmentInput, consumeGovernedAssignmentInput, effectiveAssignmentAuthority, propagateRecoveredOwnerSources,
+    retireFailedAssignmentInput
+} from './assignment-authority.js';
 import { integrationGrantHistory } from './integration-grant-history.js';
 import { integrationDelegation, integrationDelegationWorks } from './integration-delegation.js';
-import { listIntegrationTargets, inspectIntegrationTarget, type IntegrationTargetPage } from './integration-targets.js';
+import { branchTargetData, localReceiverGuard, listIntegrationTargets, inspectIntegrationTarget, type IntegrationTargetPage } from './integration-targets.js';
 import type { RetainedIntegrationPage } from './integration-registry.js';
-import { initialWorkAllowance, listLocalChecks, inspectLocalCheck, localCheckNeedsRecovery, type LocalCheckView } from './local-checks.js';
+import { listLocalChecks, inspectLocalCheck, localCheckOutput, localCheckNeedsRecovery, retainedCheckDirectory, type LocalCheckView } from './local-checks.js';
 import {
     inspectConfigurationTarget, inspectConfigurationPlanEntry, listConfigurationTargets, listConfigurationPlans,
     type ConfigurationDiscoveryOptions
 } from './configuration-discovery.js';
 import {
-    ordinaryWorkRecovery, workAllowance, assertAllowanceExtension, workFamilyUnsettled, inspectWorkFamilyHold, isWorkSettlementUnconfirmed,
+    workAllowance, assertAllowanceExtension, workFamilyUnsettled, inspectWorkFamilyHold, isWorkSettlementUnconfirmed,
     workCleanupUnconfirmed, lineageAllowance, managedStartExecutionHold,
-    defaultConversationExecutionLimit, defaultConversationResolutionLimit, type WorkAllowanceSnapshot
+    initializeWorkAllowances, type InitialWorkLimits, type WorkAllowanceSnapshot
 } from './work-recovery.js';
+import { ordinaryWorkRecovery } from './ordinary-admission-recovery.js';
 import { contextWorkRecovery } from './context-admission-recovery.js';
+import { changeSourceRecovery, needsChangeSourceReview, recoverChangeSource } from './change-source-recovery.js';
+import { protectedProjectReturn } from './change-source-scope.js';
 import { contextAdmissionProof } from './context-admission-proof.js';
-import { pendingOwnerRoot } from './owner-activation.js';
+import { isGoalReviewConversation, pendingOwnerRoot } from './owner-activation.js';
 import { Goals } from './goals.js';
 import {
-    captureWorkModelBaseline, captureConversationOptions, captureConversationMode, captureAssignmentModelBinding, type WorkModelBaseline,
-    type ApplicationModelResolver
+    captureWorkModelBaseline, captureConversationOptions, captureConversationMode, captureAssignmentModelBinding,
+    captureApplicationModelOperation, subjectRoleModel, type WorkModelBaseline, type ApplicationModelResolver
 } from './application-model.js';
 import { captureNativeModelSelection, modelConfigurationIdentity } from '../pi/model-identity.js';
 import { assertOwnedClaudeApplicationSelection, ownedClaudeAuthorityRoots } from '../pi/claude-host.js';
-import { captureApplicationModelOperation, subjectRoleModel } from './application-model.js';
 import { captureSessionPreferences } from '../pi/session-preferences.js';
 import { inspectContextStatus } from './context-status.js';
 import {
     CompletedResources, resourcePolicy, conversationLifecycle, governedConversationHolds, lifecycleEffectHolds, lifecycleReasons,
     assertConversationExecutable, assertWorkConversation
 } from './completed-resources.js';
-import { inspectTerminalRoleInput } from './terminal-role-input.js';
+import { inspectTerminalRoleInput, settlePendingRoleInput } from './terminal-role-input.js';
 import { conversationModelChoice, matchesExternalModel, writeConversationModelChoice, validateModelChoice, type ModelChoiceInput } from './model-choice.js';
-import {
-    inspectConversationStartupFailure, inspectConversationResult, inspectConversationResultDetail, inspectConversationRequestFailure,
-    inspectConversationResponseFailure, inspectRetainedConversationCompletion, inspectRetainedConversationInterruption
-} from './conversation-results.js';
 import { Contributions } from './contributions.js';
 import { ProjectProtection, projectProtection, assertRunProtection, scopeProtection } from './protection.js';
 import { assertNoPendingActivation, assertNoPendingReset } from '../installation/gate.js';
 import { hash } from './change-files.js';
 import type { PublicationCredential, RegisterPublicationTarget, DelegatePublication, PrepareOwnerPublication, PublicationDelegationConfig } from './publication-types.js';
+import type { NormalHostedIntegrationCredential } from './hostedintegration.js';
 import { Effects } from './effects.js';
 import { SourceBranchPreviewRuntime } from './source-branch-preview-runtime.js';
 import type { EffectsProfile, RegisterLocalTarget, DelegateIntegration, PrepareIntegration } from './effect-types.js';
 import { coordination } from './coordination.js';
-import { Ordinary } from './ordinary.js';
-import { ownerChangeRoute, validateContextAssignmentLaunch } from './context-coordination.js';
-import { admitOwnerChange, contextWorkMetadata, contextBinding, contextBudgetAnchor, validatedContextOrigin } from './context-origin.js';
+import { Ordinary, unregisteredAssignmentProject } from './ordinary.js';
+import { changedReplyTarget, ownerChangeRoute, validateContextAssignmentLaunch } from './context-coordination.js';
+import { isDirectChangeOwner, ownerInstruction } from './owner-change-feedback.js';
+import { admitOwnerChange, contextWorkContinuation, contextWorkMetadata, contextBinding, contextBudgetAnchor, validatedContextOrigin } from './context-origin.js';
 import { forkConversation, type ForkConversationInput } from './context-producer.js';
 import fs from 'node:fs/promises';
 import { lstatSync, realpathSync } from 'node:fs';
@@ -98,14 +109,15 @@ import { Interactions } from './interaction.js';
 import { createScope, reconcileScope, settleRejectedScopeCreate, type ContainerScope } from '../execution/container-scope.js';
 import { validateRuntimeProfile, trustedDockerBinary, trustedDockerConfiguration } from '../execution/runtime-profile.js';
 import { Store } from './store.js';
-import { capture, validateCaptureProfile, type Manifest } from './capture.js';
-import { privateDirectory, privateFile, acquireOwner, inside, type OwnerLease } from './ownership.js';
+import { capture, CaptureTerminationUnconfirmed, validateCaptureProfile, type Manifest } from './capture.js';
+import { defaultTransferTimeoutMs, maximumTimerMs, operationalDefaults } from '../app/operational-limits.js';
+import { privateDirectory, privateFile, acquireOwner, assertMissingStartupPath, conflictsWithRegistration, inside, type OwnerLease } from './ownership.js';
 import {
     ControllerError, ConversationLifecycleHeld, InterruptedInputBindingChanged, ManagedConversationOperationActive, ManagedReviewChanged,
     type ControllerOptions, type Project, type LocalCheckOptions, type ConversationOptions, type InvestigationExecutionOptions,
     type ObservationResult, type WorkView, type CaptureProfile, type RuntimeProfile
 } from './types.js';
-import { sameJson } from '../shared/values.js';
+import { isPageSize, sameJson } from '../shared/values.js';
 interface Active {
     ordinaryProducer?: true;
     retainedIntegrationRead?: true;
@@ -133,6 +145,8 @@ const id = (value: string) => {
         throw new ControllerError('INVALID_ID', 'Invalid explicit ID', 'Use letters, digits, dash and underscore');
     return value;
 };
+const runtimePaths = (profile: RuntimeProfile | undefined) => [profile?.dockerBinary, profile?.dockerConfigDirectory]
+    .filter((value): value is string => !!value && path.isAbsolute(value));
 export class Controller {
     private recordedResultCache = new Map<string, { revision: string; view: ReturnType<typeof inspectRecordedDelegatedResults> }>();
     private assignmentPreparations = new Set<{ conversationId: string }>();
@@ -143,15 +157,20 @@ export class Controller {
     private assertManagedDispatch(workId: string) {
         if (this.hasManagedSupervisor(workId))
             throw Error('Managed work supervisor active; wait for settlement or cancel the original work');
+        if (this.store.one(`SELECT 1 FROM conversation_assignments WHERE work=? AND state='QUEUED'
+            AND (json_type(data,'$.reentries[#-1].interruptedRunId') IS NOT NULL OR json_type(data,'$.reentries[#-1].protectionCorrection') IS NOT NULL)`, workId))
+            throw Error('The original coordinator already queued recovery for this task. Inspect its assignment before starting another operation.');
     }
     private goalCore?: Goals;
     private get goals(): Goals {
         return this.goalCore ??= new Goals({
-            store: this.store, interactions: this.interactions, assertOpen: () => this.assertOpen(),
-            run: input => this.runConversation(input), reviewer: (run, model) => this.resolveGoalReviewer(run, model),
+            store: this.store, stateRoot: this.state, interactions: this.interactions, assertOpen: () => this.assertOpen(),
+            run: input => this.admitConversation(input, 'goal'), reviewer: (run, model) => this.resolveGoalReviewer(run, model),
             evidence: work => this.changes.currentEvidence(work), assertEvidence: value => this.changes.assertCurrentEvidence(value),
+            retainedVerification: (work, judge) => this.changes.retainedVerificationJudgment(work, judge),
             verificationEvidence: work => this.changes.inspectVerificationEvidence(work), ownerRootProfile: () => this.effects.ownerRootProfile(),
             prepareDependencyResume: (cid, request) => this.ordinary.prepareGoalContinuation(cid, request),
+            deferUntilWaitSettles: (cid, resume) => this.ordinary.deferUntilWaitSettles(cid, resume),
             resumeDependencies: () => this.ordinary.resumeAuthorized()
         },
             this.managementOnly);
@@ -185,6 +204,19 @@ export class Controller {
         return this.goals.create(input);
     }
     inspectGoal(id: string) { this.assertOpen(); return this.goals.inspect(id); }
+    inspectGoalStartupGrants(id: string) { this.assertOpen(); return this.goals.startupGrants(id); }
+    inspectGoalStart(id: string) {
+        this.assertOpen();
+        return this.goals.startAdvice(id, this.options.interactionDelegation?.projectIds, !!this.options.runtimeProfile);
+    }
+    checkGoalStart(input: Parameters<Goals['checkStart']>[0]) {
+        this.assertOpen();
+        return this.goals.checkStart(input);
+    }
+    assertGoalGrantEntry(id: string, revision: number) {
+        this.assertOpen();
+        this.goals.assertGrantEntry(id, revision, this.options.interactionDelegation?.projectIds);
+    }
     conversationGoal(cid: string) { this.assertOpen(); this.interactions.inspect(cid); return this.goals.forConversation(cid); }
     listGoals() { this.assertOpen(); return this.goals.list(); }
     pendingGoalInput(id: string) { this.assertOpen(); return this.goals.pendingInputs(id); }
@@ -193,6 +225,21 @@ export class Controller {
         this.assertGoalCreationTarget(this.goals.inspect(id).conversationId);
         return this.goals.inspectReopen(id);
     }
+    /** Restore only the conversation scope. Reopening and execution remain separate owner actions. */
+    async restoreGoalScope(input: { goalId: string; expectedRevision: number; expectedGeneration: number }, validateSource?: () => void) {
+        const { goalId, expectedRevision, expectedGeneration } = input;
+        const { conversationId, projectId } = this.inspectGoal(goalId);
+        const validate = () => {
+            validateSource?.();
+            const goal = this.goals.forConversation(conversationId);
+            if (goal?.goalId !== goalId || goal.revision !== expectedRevision || goal.projectId !== projectId)
+                throw Error('Goal changed before scope restoration');
+            const status = this.goals.inspectReopen(goalId);
+            if (!status.restoreScope || status.restoreScope.projectId !== projectId)
+                throw Error(status.hold ?? 'The original goal scope is already selected');
+        };
+        return this.changeScope({ conversationId, projectId, expectedGeneration }, validate);
+    }
     reopenGoal(input: Parameters<Goals['reopen']>[0]) {
         this.assertGoalCreationTarget(this.goals.inspect(input.goalId).conversationId);
         return this.goals.reopen(input);
@@ -200,7 +247,19 @@ export class Controller {
     reviseGoal(input: Parameters<Goals['revise']>[0]) { return this.goals.revise(input); }
     extendGoal(input: Parameters<Goals['extend']>[0]) { return this.goals.extend(input); }
     pauseGoal(input: Parameters<Goals['stop']>[0]) { return this.goals.stop(input); }
-    startGoal(input: Parameters<Goals['start']>[0]) { this.assertExecutionAdmission(); return this.goals.start(input); }
+    skipGoalRetry(input: Parameters<Goals['skipRetry']>[0], validate?: () => void) { return this.goals.skipRetry(input, validate); }
+    unregisteredDelegationProject() {
+        this.assertOpen();
+        return unregisteredAssignmentProject(this.store, this.options.interactionDelegation?.projectIds);
+    }
+    startGoal(input: Parameters<Goals['start']>[0]) {
+        this.assertExecutionAdmission();
+        const missing = this.unregisteredDelegationProject();
+        if (missing !== undefined)
+            throw new ControllerError('MISSING_PROJECT', 'Delegated project is not registered: ' + missing,
+                'Register the project or correct the project list before starting the goal');
+        return this.goals.start(input);
+    }
     waitGoal(id: string) { return this.goals.wait(id); }
     interruptGoal(id: string) { return this.goals.interrupt(id); }
     subscribeGoals(fn: () => void) { return this.goals.subscribe(fn); }
@@ -237,6 +296,10 @@ export class Controller {
     getWorkApplicationModelBaseline(workId: string): WorkModelBaseline | undefined {
         this.assertOpen();
         return subjectRoleModel(this.store, workId).baseline;
+    }
+    getWorkProjectId(workId: string): string | null {
+        this.assertOpen();
+        return this.work(workId, 'project').project;
     }
     installApplicationModelResolver(resolver: ApplicationModelResolver, options: {
         resumeAuthorized?: boolean;
@@ -278,14 +341,16 @@ export class Controller {
                 throw new Error('Select a registered project with an unchanged draft for file completion');
             const project = this.store.one('SELECT root FROM projects WHERE id=?', before.projectId);
             const combined = signal ? AbortSignal.any([signal, this.contextAbort.signal]) : this.contextAbort.signal;
+            const directory = requireProjectDirectory(project.root);
             const { listContextPaths } = await import('./input-context.js');
-            const result = await listContextPaths({ root: project.root, privateRoot: this.options.installationHome }, input.prefix, combined);
+            const result = await listContextPaths({ root: project.root, privateRoot: this.options.installationHome, directory }, input.prefix, combined);
             this.assertOpen();
             const now = this.interactions.inspect(input.conversationId);
             if (combined.aborted || now.deleted || now.archived || now.generation !== before.generation || now.projectId !== before.projectId ||
                 now.draft.revision !== before.draft.revision ||
                 this.store.one('SELECT root FROM projects WHERE id=?', now.projectId)?.root !== project.root)
                 throw new Error('File completion target changed; retry for the current draft');
+            requireProjectDirectory(project.root, directory);
             return result;
         })();
         return this.trackContextInput(task);
@@ -294,14 +359,52 @@ export class Controller {
     assertConversationRequestContext(conversationId: string) {
         this.assertOpen();
         const view = this.interactions.inspect(conversationId);
-        if (!view.role && ['IDLE', 'WAITING'].includes(view.state) && !this.hasActiveConversationProducer(conversationId))
-            validatedContextOrigin(this.store, conversationId);
+        if (view.role || !['IDLE', 'WAITING'].includes(view.state) || this.hasActiveConversationProducer(conversationId)) return;
+        const checkPredecessor = (id: string) => {
+            if (needsChangeSourceReview(this.store, id))
+                throw new ControllerError('CHANGE_SOURCE_RECOVERY_REQUIRED', 'Project protection changed the original conversation link',
+                    'Review the original conversation in /work ' + id + ' before sending', id);
+        };
+        validatedContextOrigin(this.store, conversationId);
+        if (!view.workId) return;
+        const work = this.store.one(`SELECT project,predecessor,json_extract(data,'$.kind') AS kind FROM works WHERE id=?`, view.workId);
+        if (work?.kind === 'governed-change') checkPredecessor(view.workId);
+        if (work?.kind !== 'ordinary-conversation') return;
+        try {
+            // A project selection keeps the previous cursor. Admission will
+            // read it even when the next request belongs to another project.
+            contextWorkContinuation(this.store, view.workId);
+        } catch (error) {
+            const target = changedReplyTarget(this.store, conversationId, view.projectId, view.workId);
+            const historical = work.project !== view.projectId && work.predecessor;
+            const change = target?.workId ?? historical;
+            if (!change) throw error;
+            if (target?.kind !== 'change-feedback') {
+                checkPredecessor(change);
+                if (!historical || !view.projectId || !isDirectChangeOwner(this.store, change, conversationId, view.projectId) ||
+                    ownerChangeRoute(this.store, conversationId, view.projectId).workId !== change) throw error;
+            }
+            throw new ControllerError('MANAGED_REPLY_CHANGED', 'This reply belongs to an earlier version of the change',
+                'Open /change inspect ' + change + ' or start a separate conversation with /new project', change);
+        }
+    }
+    inspectChangeFeedbackTarget(conversationId: string) {
+        this.assertOpen();
+        const view = this.interactions.inspect(conversationId);
+        if (view.state !== 'IDLE' || view.role || view.archived || view.deleted || this.managedOperations.has(conversationId) ||
+            this.hasActiveConversationProducer(conversationId) ||
+            this.store.one("SELECT id FROM goals WHERE conversation=? AND state NOT IN ('COMPLETED','CANCELLED')", conversationId) ||
+            this.inspectConversationInputStatus(conversationId)) return;
+        const target = changedReplyTarget(this.store, conversationId, view.projectId, view.workId);
+        if (target?.kind !== 'change-feedback' || !changedReplyReady(this.store, target, id => this.inputWorkBusy(id))) return;
+        return { ...target, directionRevision: view.directionRevision, generation: view.generation, draftRevision: view.draft.revision };
     }
     /** Trusted host entry. Agent coordination continues to use literal queue(). */
     queueConversationInputWithContext(options: import('./interaction-types.js').InputOptions, signal?: AbortSignal,
-        intent: 'retain' | 'dispatch' = 'retain', acknowledgeDraft = false,
+        intent: 'retain' | 'dispatch' | NonNullable<ReturnType<Controller['inspectChangeFeedbackTarget']>> = 'retain', acknowledgeDraft = false,
         expectedGoalAnswer?: import('./goal-types.js').GoalOwnerInputRequest) {
         options = structuredClone(options);
+        const feedback = typeof intent === 'object' ? structuredClone(intent) : undefined;
         expectedGoalAnswer = expectedGoalAnswer && structuredClone(expectedGoalAnswer);
         this.assertOpen();
         this.assertTarget(options.conversationId);
@@ -319,13 +422,18 @@ export class Controller {
             options.draftRevision !== undefined && (before.draft.revision !== options.draftRevision || before.draft.text !== options.text))
             throw new Error('Input target or exact draft changed before file capture');
         const checkRequestContext = () => {
+            if (feedback && (!acknowledgeDraft || options.mode !== 'idle' ||
+                !isDeepStrictEqual(this.inspectChangeFeedbackTarget(options.conversationId), feedback)))
+                throw Error('The original feedback target changed. Review the change again.');
             if (expectedGoalAnswer) {
                 let question: ReturnType<Controller['inspectGoalOwnerInput']>;
                 try { question = this.inspectGoalOwnerInput(options.conversationId); }
                 catch (error) { if (!(error instanceof ControllerError) || error.code !== 'GOAL_OWNER_INPUT_UNAVAILABLE') throw error; }
+                // A shell answer supplies its own text. Only the composer may bind and clear a draft.
                 if (options.conversationId !== expectedGoalAnswer.conversationId || options.mode !== 'idle' || intent !== 'retain' ||
-                    !acknowledgeDraft || !isDeepStrictEqual(question, expectedGoalAnswer))
-                    throw new ControllerError('GOAL_OWNER_INPUT_CHANGED', 'The goal question changed; your answer remains in the editor',
+                    acknowledgeDraft !== (options.draftRevision !== undefined) || !isDeepStrictEqual(question, expectedGoalAnswer))
+                    throw new ControllerError('GOAL_OWNER_INPUT_CHANGED', acknowledgeDraft ?
+                        'The goal question changed; your answer remains in the editor' : 'The goal question changed before your answer was saved',
                         'Review the current goal before submitting this answer');
             }
             if (intent === 'dispatch' && options.mode === 'idle')
@@ -333,10 +441,12 @@ export class Controller {
         };
         checkRequestContext();
         const task = (async () => {
+            if (combined.aborted) throw new Error('File context cancelled before admission');
+            const directory = project ? requireProjectDirectory(project.root) : undefined;
             const { captureInputContext } = await import('./input-context.js');
             const receipt = await captureInputContext({
                 options, projectId: before.projectId, stateRoot: this.state,
-                ...(project ? { scope: { root: project.root, privateRoot: this.options.installationHome } } : {}),
+                ...(directory ? { scope: { root: directory.root, privateRoot: this.options.installationHome, directory } } : {}),
                 signal: combined
             });
             let clearedDraft: import('./interaction-types.js').DraftReceipt | undefined;
@@ -349,7 +459,9 @@ export class Controller {
                     ? this.store.one('SELECT root FROM projects WHERE id=?', now.projectId)?.root
                     : null;
                 if (now.projectId !== before.projectId || root !== (project?.root ?? null) || now.generation !== before.generation ||
-                    now.role !== before.role || before.role && (now.workId !== before.workId ||
+                    now.role !== before.role || now.workId !== before.workId &&
+                    (assignedChangeId(this.store, before.conversationId, before.workId) || assignedChangeId(this.store, now.conversationId, now.workId)) ||
+                    before.role && (now.workId !== before.workId ||
                         JSON.stringify({
                             runId: JSON.parse(this.store.one('SELECT data FROM conversation_state WHERE conversation=?',
                                 before.conversationId).data).runId
@@ -358,6 +470,7 @@ export class Controller {
                     options.draftRevision !== undefined && (now.draft.revision !== before.draft.revision || now.draft.text !== options.text))
                     throw new Error('Input target or exact draft changed during file capture');
                 checkRequestContext();
+                if (directory) requireProjectDirectory(directory.root, directory);
                 if (acknowledgeDraft) {
                     try {
                         clearedDraft = this.interactions.draft({ conversationId: before.conversationId, expectedRevision: before.draft.revision, text: '' });
@@ -367,6 +480,20 @@ export class Controller {
                     }
                 }
             }, receipt, queued => {
+                if (feedback) {
+                    // Retain the direction and withdraw delivery atomically with
+                    // draft acknowledgement. No ordinary run owns this input.
+                    const [current, other] = this.inspectConversationInputs(queued.conversationId);
+                    if (other || current?.inputId !== queued.inputId || current.workId !== feedback.replyWorkId ||
+                        !current.withdrawEligible || current.retryEligible || current.ownerDelivery !== 'feedback' || current.legacyHistory)
+                        throw Error('The original feedback target changed. Review the change again.');
+                    try { this.recordInputRecovery(queued.conversationId, current, 'withdraw'); }
+                    catch (error) {
+                        throw new ControllerError('DRAFT_ACKNOWLEDGEMENT_UNAVAILABLE', 'Feedback could not be saved. Your draft is still in the editor.',
+                            'Check application storage and review the original change again.\n' + String(error), feedback.workId);
+                    }
+                    queued.state = 'CONFLICTED';
+                }
                 if (clearedDraft)
                     queued.acknowledgedDraft = clearedDraft;
             }).then(value => {
@@ -508,23 +635,36 @@ export class Controller {
         claimOwnedClaudeHost(resource, this);
         this.modelResource = resource;
     }
-    private assertStartupRootDisjoint(root: string, bridge = this.modelResource): void {
+    private retainedRuntimePaths(): string[] {
         const retained = this.store.all(`SELECT data FROM runs
             WHERE phase NOT IN ('SETTLED','INTERRUPTED')
             OR (json_extract(data,'$.cleanup') IS NOT NULL
                 AND json_extract(data,'$.cleanup') NOT IN ('removed','not-allocated','unbound','confirmed'))
             OR EXISTS (SELECT 1 FROM capacity_leases WHERE run=runs.id
                 AND state IN ('QUEUED','ADMITTED','SETTLING','QUARANTINED'))`);
-        const profiles = [this.options.runtimeProfile, ...retained.map(run => {
+        return retained.flatMap(run => {
             const data = JSON.parse(run.data);
             const legacyContainer = ['ordinary-conversation', 'command-observation', 'investigation', 'governed-change', 'governed-role',
                 'governed-check'].includes(data.kind);
-            return data.runtimeProfile ?? data.profile ?? (legacyContainer ? this.initialRuntimeProfile : undefined);
-        })];
-        const roots = [...(bridge ? ownedClaudeAuthorityRoots(bridge) : []),
-        ...profiles.flatMap(profile => [profile?.dockerBinary, profile?.dockerConfigDirectory]).filter((value): value is string => !!value && path.isAbsolute(value))];
-        if (roots.some(file => inside(root, file) || inside(file, root)))
-            throw Error('Project inputs must be disjoint from active startup authority paths');
+            return runtimePaths(data.runtimeProfile ?? data.profile ?? (legacyContainer ? this.initialRuntimeProfile : undefined));
+        });
+    }
+    private assertStartupRootDisjoint(root: string, bridge = this.modelResource, saved: readonly string[] = [],
+        retained = this.retainedRuntimePaths()): void {
+        const roots = [...saved, ...(bridge ? ownedClaudeAuthorityRoots(bridge) : []), ...runtimePaths(this.options.runtimeProfile), ...retained];
+        const disjoint = (file: string) => {
+            if (inside(root, file) || inside(file, root)) throw Error('Project inputs must be disjoint from active startup authority paths');
+        };
+        for (const file of new Set(roots)) {
+            disjoint(file);
+            // A retained route can have moved since its run was admitted.
+            try {
+                disjoint(realpathSync.native(file));
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+                assertMissingStartupPath(file, root);
+            }
+        }
     }
     /** Application-only explicit runtime replacement. Admitted runs retain their own profile. */
     applyRuntimeProfile(input: RuntimeProfile, commit?: (validated: RuntimeProfile) => void): Promise<void> {
@@ -611,7 +751,7 @@ export class Controller {
         this.assertOpen();
         return !!this.ordinaryCore?.isBusy(cid) || !!this.interactions.getHandle(cid);
     }
-    private lifecycleSnapshot(cid: string, generation: number, retainedForInitialModel?: readonly string[]) {
+    private lifecycleSnapshot(cid: string, generation: number, retainedForInitialModel?: readonly string[], returning?: string) {
         const v = this.interactions.inspect(cid);
         if (v.generation !== generation)
             throw Error('Stale lifecycle generation');
@@ -625,9 +765,9 @@ export class Controller {
         const state = this.store.one('SELECT data FROM conversation_state WHERE conversation=?', cid);
         if (v.workId && !JSON.parse(state.data).role && this.active.has(v.workId))
             throw Error('Owning work operation active');
-        const { reasons, effect } = conversationLifecycle(this.store, cid);
+        const { reasons, effect } = conversationLifecycle(this.store, cid, 'resources');
         const exactRetained = retainedForInitialModel && isDeepStrictEqual(retainedForInitialModel, this.initialModelInputs(v));
-        if (reasons.some(reason => !exactRetained || !reason.startsWith('input:')))
+        if (reasons.some(reason => reason !== returning && (!exactRetained || !reason.startsWith('input:'))))
             throw new ConversationLifecycleHeld(reasons, effect);
         if (retainedForInitialModel && !exactRetained)
             throw Error('Retained requests changed during first model selection; reopen /model');
@@ -644,7 +784,7 @@ export class Controller {
     private async lifecycleAction(input: {
         conversationId: string;
         expectedGeneration: number;
-    }, kind: 'reclaim' | 'archive' | 'restore' | 'delete', validate?: () => void) {
+    }, kind: 'reclaim' | 'archive' | 'restore' | 'delete', validate?: () => void, returning?: string) {
         this.assertOpen();
         const cid = input.conversationId;
         this.assertManagedTarget(cid);
@@ -659,14 +799,14 @@ export class Controller {
                 reconcileCompletedAssignmentResults(this.store, cid);
                 this.interactions.reconcileTerminalRoleInput(cid, input.expectedGeneration);
             }
-            this.lifecycleSnapshot(cid, input.expectedGeneration);
+            this.lifecycleSnapshot(cid, input.expectedGeneration, undefined, returning);
             validate?.();
         });
         this.lifecycleBusy.add(cid);
         try {
             const resource = await this.completed.reclaim(cid, true);
             this.assertOpen();
-            this.lifecycleSnapshot(cid, input.expectedGeneration);
+            this.lifecycleSnapshot(cid, input.expectedGeneration, undefined, returning);
             if (kind === 'restore')
                 validate?.();
             if (kind !== 'reclaim' && kind !== 'restore' &&
@@ -712,7 +852,7 @@ export class Controller {
         resourceIds?: readonly string[];
         signal?: AbortSignal;
     } = {}) { return this.contributions.refresh(input); }
-    listTrackedResources() { return this.contributions.list(); }
+    listTrackedResources(context?: import('./contribution-registration.js').ContributionContext) { return this.contributions.list(context); }
     inspectContributions(input: {
         resourceId: string;
     }) { return this.contributions.inspect(input.resourceId); }
@@ -772,7 +912,7 @@ export class Controller {
                 return { ...owner, next: this.interactions.hasLiveInputTarget(conversationId) ? 'dialog' : 'readiness' };
             if (retained === 'closing' || state === 'RUNNING')
                 return { ...owner, next: 'wait' };
-            const reasons = lifecycleReasons(this.store, conversationId);
+            const { reasons } = conversationLifecycle(this.store, conversationId, 'resources');
             if (state === 'IDLE' && !busy && retained === 'absent' && !reasons.length)
                 continue;
             if (state === 'IDLE' && !busy && retained === 'retained' && !reasons.length)
@@ -804,8 +944,8 @@ export class Controller {
                 : 'Open its readiness or retained requests to review the hold') : 'a governed operation is active; wait for settlement';
         refuse('Settle active, queued or retained conversation obligations before account/model configuration changes; ' + next);
     }
-    private work(workId: string) {
-        const work = this.store.one('SELECT * FROM works WHERE id=?', workId);
+    private work(workId: string, fields: 'all' | 'project' = 'all') {
+        const work = this.store.one(fields === 'project' ? 'SELECT project FROM works WHERE id=?' : 'SELECT * FROM works WHERE id=?', workId);
         if (!work)
             throw new ControllerError('MISSING_WORK', 'Unknown work ID', 'Inspect the retained work checkpoint');
         return work;
@@ -833,14 +973,11 @@ export class Controller {
     private get interactions() {
         return this.interactionCore ??= new Interactions(this.store, () => this.assertOpen(), this.state, cid => this.assertTarget(cid));
     }
-    createConversation(options: {
-        projectId?: string | null;
-    } = {}) {
+    createConversation(options: IndependentConversationOptions = {}) {
         this.assertExecutionAdmission();
         return this.interactions.create(options);
     }
-    async createApplicationConversation(input: {
-        projectId?: string | null;
+    async createApplicationConversation(input: IndependentConversationOptions & {
         choice: ModelChoiceInput;
     }, validate?: () => void) {
         this.assertExecutionAdmission();
@@ -854,7 +991,7 @@ export class Controller {
                 throw Error('Bridge choice requires saved application startup setup and restart');
             selected = await this.modelResource.selectModel(choice.modelId, choice.thinkingLevel);
         }
-        return this.interactions.createWithModelChoice(input.projectId === undefined ? {} : { projectId: input.projectId }, choice, () => {
+        return this.interactions.createWithModelChoice(input, choice, () => {
             this.applicationHome();
             validate?.();
             if (selected && choice.kind === 'managed')
@@ -938,11 +1075,14 @@ export class Controller {
         return inspectDelegatedWaitDialogs(this.store, conversationId, id => candidateIds.has(id) && this.hasLiveInputTarget(id)
             ? this.getNativeHandle(id)?.identity : undefined);
     }
+    private inputWorkBusy(workId: string) {
+        return this.integrationGrantBusy(workId) || !!this.changeCore?.hasActiveOperation(workId) ||
+            this.store.all('SELECT conversation FROM conversation_state WHERE work=?', workId).some(row =>
+                this.lifecycleBusy.has(row.conversation) || this.ordinaryCore?.isBusy(row.conversation) || !!this.interactions.getHandle(row.conversation));
+    }
     inspectConversationInputs(id: string) {
         this.assertOpen();
-        return inspectPendingInputs(this.store, this.state, id, workId => this.integrationGrantBusy(workId) || !!this.changeCore?.hasActiveOperation(workId) ||
-            this.store.all('SELECT conversation FROM conversation_state WHERE work=?', workId).some(row =>
-                this.lifecycleBusy.has(row.conversation) || this.ordinaryCore?.isBusy(row.conversation) || !!this.interactions.getHandle(row.conversation)));
+        return inspectPendingInputs(this.store, this.state, id, workId => this.inputWorkBusy(workId));
     }
     private initialModelInputs(view: ConversationView): string[] | undefined {
         const id = view.conversationId;
@@ -1022,31 +1162,46 @@ export class Controller {
             if (input.action === 'retry' && current.exhaustedRetryWorkId)
                 throw new ControllerError('EXECUTION_ALLOWANCE_EXHAUSTED', 'Retained request execution allowance exhausted',
                     'Open the original work to review its execution allowance', current.exhaustedRetryWorkId);
-            if (current.waitDelivery) return current;
-            const row = this.store.one('SELECT * FROM conversation_inputs WHERE id=?', input.inputId);
-            const generation = this.interactions.inspect(input.conversationId).generation;
-            const legacyHistory = typeof current.legacyHistory === 'object' ? current.legacyHistory : undefined;
-            if (legacyHistory) {
-                this.store.run('UPDATE conversations SET history=NULL WHERE id=?', input.conversationId);
-                this.store.run('UPDATE conversation_state SET native_id=NULL WHERE conversation=?', input.conversationId);
-            }
-            const data = {
-                ...JSON.parse(row.data),
-                ...(legacyHistory ? { retiredLegacyHistory: legacyHistory } : {}),
-                ownerRecovery: {
-                    action: input.action,
-                    previousState: row.state,
-                    previousGeneration: row.generation,
-                    reviewedContext: input.expectedContext,
-                },
-            };
-            this.store.run('UPDATE conversation_inputs SET state=?,generation=?,data=? WHERE id=?',
-                input.action === 'retry' ? 'QUEUED' : 'CONFLICTED', generation, JSON.stringify(data), input.inputId);
+            if (current.waitDelivery || current.replaceWait) return current;
+            this.recordInputRecovery(input.conversationId, current, input.action);
             return current;
         });
     }
+    private recordInputRecovery(conversationId: string, current: ReturnType<Controller['inspectConversationInputs']>[number],
+        action: 'retry' | 'withdraw') {
+        const row = this.store.one('SELECT * FROM conversation_inputs WHERE id=?', current.inputId);
+        const generation = this.interactions.inspect(conversationId).generation;
+        const legacyHistory = typeof current.legacyHistory === 'object' ? current.legacyHistory : undefined;
+        if (legacyHistory) {
+            this.store.run('UPDATE conversations SET history=NULL WHERE id=?', conversationId);
+            this.store.run('UPDATE conversation_state SET native_id=NULL WHERE conversation=?', conversationId);
+        }
+        const data = {
+            ...JSON.parse(row.data),
+            ...(legacyHistory ? { retiredLegacyHistory: legacyHistory } : {}),
+            ownerRecovery: {
+                action,
+                previousState: row.state,
+                previousGeneration: row.generation,
+                ...(current.cancelledAssignment ? { reviewedGeneration: generation, assignmentId: current.cancelledAssignment.assignmentId } : {}),
+                reviewedContext: current.fingerprint,
+            },
+        };
+        this.store.run('UPDATE conversation_inputs SET state=?,generation=?,data=? WHERE id=?',
+            action === 'retry' ? 'QUEUED' : 'CONFLICTED', current.cancelledAssignment || current.ownerDelivery ? row.generation : generation,
+            JSON.stringify(data), current.inputId);
+    }
     inspectConversation(id: string) {
         return { ...this.interactions.inspect(id), completedResource: this.completed.inspect(id) };
+    }
+    /** Identify the original owner for project selection. Admission still checks the full current route. */
+    isDirectChangeOwner(workId: string, conversationId: string, projectId: string): boolean {
+        this.assertOpen();
+        return isDirectChangeOwner(this.store, workId, conversationId, projectId);
+    }
+    isAssignedChangeTarget(conversationId: string, workId: string | null): boolean {
+        this.assertOpen();
+        return !!assignedChangeId(this.store, conversationId, workId);
     }
     /** Attribution for an unsent owner draft; this grants no admission or recovery. */
     isOrdinaryOwnerWork(conversationId: string, workId: string): boolean {
@@ -1181,30 +1336,43 @@ export class Controller {
             })
         };
     }
+    private registeredScope({ conversationId, projectId, expectedGeneration }: Parameters<Controller['setConversationProject']>[0]) {
+        if (typeof projectId !== 'string')
+            throw Error('Unknown registered project');
+        return { conversationId, projectId, expectedGeneration };
+    }
     async changeConversationProject(options: Parameters<Controller['setConversationProject']>[0], validateSource?: () => void) {
+        return this.changeScope(this.registeredScope(options), validateSource);
+    }
+    private async changeScope(options: Parameters<Interactions['project']>[0], validateSource?: () => void) {
         this.assertOpen();
         const { conversationId, projectId, expectedGeneration } = options;
         assertConversationExecutable(this.store, conversationId, false, true);
         const view = this.interactions.inspect(conversationId);
         if (view.generation !== expectedGeneration)
             throw Error('Stale lifecycle generation');
-        const destination = this.store.one('SELECT root FROM projects WHERE id=?', projectId);
-        if (!destination)
+        const destination = projectId === null ? null : this.store.one('SELECT root FROM projects WHERE id=?', projectId);
+        if (projectId !== null && !destination)
             throw Error('Unknown registered project');
         validateSource?.();
         if (projectId === view.projectId)
             return view;
         this.assertExecutionAdmission();
+        const returning = view.workId && projectId ? protectedProjectReturn(this.store, conversationId, projectId) : undefined;
         const validate = () => {
             this.assertOpen();
             validateSource?.();
-            if (this.store.one('SELECT root FROM projects WHERE id=?', projectId)?.root !== destination.root)
+            if (projectId !== null && this.store.one('SELECT root FROM projects WHERE id=?', projectId)?.root !== destination.root)
                 throw Error('Registered project changed; select it again');
             this.assertProjectGoalReleased(conversationId);
+            if (returning && (this.hasLiveChangeOperation(returning.workId) ||
+                !isDeepStrictEqual(returning, protectedProjectReturn(this.store, conversationId, projectId!))))
+                throw Error('Original project recovery changed. Inspect the original work before returning.');
         };
-        await this.lifecycleAction({ conversationId, expectedGeneration }, 'reclaim', validate);
+        await this.lifecycleAction({ conversationId, expectedGeneration }, 'reclaim', validate, returning?.reason);
         validate();
-        return this.setConversationProject({ conversationId, projectId, expectedGeneration });
+        if (returning) this.lifecycleSnapshot(conversationId, expectedGeneration, undefined, returning.reason);
+        return this.commitScope({ conversationId, projectId, expectedGeneration });
     }
     private assertProjectGoalReleased(conversationId: string) {
         if (this.store.one("SELECT id FROM goals WHERE conversation=? AND state NOT IN ('COMPLETED','CANCELLED')", conversationId))
@@ -1216,6 +1384,9 @@ export class Controller {
         projectId: string;
         expectedGeneration: number;
     }) {
+        return this.commitScope(this.registeredScope(options));
+    }
+    private commitScope(options: Parameters<Interactions['project']>[0]) {
         this.assertTarget(options.conversationId);
         this.assertProjectGoalReleased(options.conversationId);
         if (this.completed.inspect(options.conversationId).state !== 'absent')
@@ -1378,9 +1549,8 @@ export class Controller {
     }
     inspectRecordedDelegatedResults(conversationId: string) {
         this.interactions.inspect(conversationId);
-        // Rollback does not rewind total_changes(); provisional reads never enter or use this cache.
-        if (this.store.db.isTransaction) return inspectRecordedDelegatedResults(this.store, conversationId);
-        const revision = String(this.store.one('SELECT total_changes() AS n').n) + ':' + String(this.store.one('PRAGMA data_version').data_version);
+        const revision = this.store.committedRevision();
+        if (!revision) return inspectRecordedDelegatedResults(this.store, conversationId);
         const saved = this.recordedResultCache.get(conversationId);
         if (saved?.revision === revision) return structuredClone(saved.view);
         const view = inspectRecordedDelegatedResults(this.store, conversationId);
@@ -1404,7 +1574,16 @@ export class Controller {
                 hold.questionCount === entry.planningQuestion.questionCount;
         } catch { return false; }
     }
-    inspectNotifications(conversationId: string, { unreadOnly = false, notificationId }: { unreadOnly?: boolean; notificationId?: string } = {}) {
+    unreadNotificationCount(conversationId: string): number {
+        this.assertOpen();
+        const row = this.store.one(`SELECT (SELECT COUNT(*) FROM conversation_notifications
+            WHERE target=c.id AND state<>'ACKNOWLEDGED') AS unread FROM conversations c WHERE c.id=?`, conversationId);
+        if (!row) throw Error('Unknown conversation');
+        return row.unread;
+    }
+    inspectNotifications(conversationId: string, { unreadOnly = false, notificationId, presentRoles = false }: {
+        unreadOnly?: boolean; notificationId?: string; presentRoles?: boolean;
+    } = {}) {
         this.interactions.inspect(conversationId);
         return this.store.all(`SELECT id,state,CASE WHEN length(CAST(data AS BLOB))<=262144 AND json_valid(data) THEN data END AS data
             FROM conversation_notifications WHERE target=? ${notificationId === undefined ? '' : 'AND id=?'}
@@ -1417,7 +1596,10 @@ export class Controller {
                     (notice.kind === 'result-ready' ? (typeof notice.resultId !== 'string' || !notice.resultId || notice.eventKey !== notice.resultId ||
                         !(notice.assignmentId === null || typeof notice.assignmentId === 'string' && !!notice.assignmentId)) : notice.resultId !== undefined))
                     return { id, state, unavailable: true };
-                return { ...notice, id, state, unavailable: false };
+                return {
+                    ...notice, id, state, unavailable: false,
+                    ...(presentRoles ? { linkedRole: linkedRoleForNotice(this.store, conversationId, id, notice) } : {})
+                };
             });
     }
     inspectCoordinationNoticePresentation(conversationId: string, details: unknown, content: unknown) {
@@ -1442,7 +1624,6 @@ export class Controller {
         excludeFromContext?: boolean;
         signal?: AbortSignal;
     }): Promise<unknown> {
-        const captured = captureConversationOptions(options);
         this.assertOpen();
         if (this.interactionQuiesced)
             throw new Error('Interaction admission quiesced');
@@ -1453,16 +1634,14 @@ export class Controller {
         if (this.ordinaryCore?.isBusy(options.conversationId) || this.interactions.getHandle(options.conversationId) ||
             ['RUNNING', 'SETTLING', 'QUEUED'].includes(view.state))
             throw new Error('USER_BASH_ACTIVE_UNAVAILABLE: wait for this response to settle; draft retained');
-        if (!view.historyRef)
-            throw new Error('USER_BASH_HISTORY_REQUIRED: send an ordinary first message or use standalone local check');
-        const receipt = this.interactions.enqueue({
-            conversationId: view.conversationId, expectedGeneration: view.generation,
-            text: options.rawInput ?? ((options.excludeFromContext ? '!!' : '!') + options.command), mode: 'idle'
-        });
-        return this.runConversation({
-            ...captured, initialInputId: receipt.inputId,
-            userBash: { command: options.command, excludeFromContext: options.excludeFromContext ?? false }
-        });
+        requireShellHistory(view, view.workId ? this.store.one('SELECT id,project,data FROM works WHERE id=?', view.workId) : null);
+        const raw = options.rawInput ?? ((options.excludeFromContext ? '!!' : '!') + options.command);
+        if (!raw.trim() || Buffer.byteLength(raw) > 512 * 1024 ||
+            options.excludeFromContext !== undefined && typeof options.excludeFromContext !== 'boolean')
+            throw Error('Invalid native Bash input');
+        return this.manualConversation(options, {
+            kind: 'bash', command: options.command, excludeFromContext: options.excludeFromContext ?? false
+        }, raw);
     }
     compactConversation(options: import('./interaction-types.js').ConversationModelRequest & {
         conversationId: string;
@@ -1484,28 +1663,26 @@ export class Controller {
         conversationId: string;
         expectedGeneration: number;
         signal?: AbortSignal;
-    }, manual: NonNullable<import('./interaction-types.js').RunConversationOptions['manual']>) {
+    }, manual: ManualAction, raw = JSON.stringify(manual)) {
         const captured = captureConversationOptions(options);
+        captured.signal?.throwIfAborted();
         this.assertOpen();
         this.assertTarget(options.conversationId);
+        this.interactions.assertInputReady(options.conversationId);
         const view = this.interactions.inspect(options.conversationId);
         if (view.archived || this.interactionQuiesced || this.ordinaryCore?.isBusy(view.conversationId) ||
             view.generation !== options.expectedGeneration || view.state !== 'IDLE' || !view.historyRef)
             throw new Error('MANUAL_NATIVE_UNAVAILABLE: requires exact idle conversation with validated history');
-        const raw = JSON.stringify(manual);
-        if (Buffer.byteLength(raw) > 128 * 1024)
-            throw new Error('Manual native instructions exceed128KiB');
-        const pending = this.store.all("SELECT i.*,s.conversation AS source_conversation,s.origin AS source_origin,s.raw AS source_raw FROM conversation_inputs i JOIN sources s ON s.id=i.source WHERE i.conversation=? AND i.state IN ('QUEUED','NATIVE_PENDING','INITIAL_RESERVED','RECONCILIATION_REQUIRED')",
-            view.conversationId);
+        if (manual.kind !== 'bash' && Buffer.byteLength(raw) > 128 * 1024)
+            throw new Error('Manual native instructions exceed 128 KiB');
+        const queue = prepareInputQueue(this.store, view.conversationId), { pending } = queue;
         let inputId: string;
         if (pending.length) {
-            const input = pending[0], origin = JSON.parse(input.source_origin);
+            const input = pending[0];
             // Retry only the same owner request that never obtained a run. In particular,
             // interrupted/admitted operations and unrelated owner inputs remain pending.
-            if (pending.length !== 1 || input.state !== 'QUEUED' || input.mode !== 'manual' || input.generation !== view.generation ||
-                input.work !== view.workId || input.text !== raw || JSON.stringify(JSON.parse(input.data).manual) !== raw ||
-                input.source_conversation !== view.conversationId || input.source_raw !== raw || origin.kind !== 'owner-native-history-action' ||
-                origin.action !== manual.kind ||
+            if (pending.length !== 1 || input.state !== 'QUEUED' || input.generation !== view.generation ||
+                input.work !== view.workId || input.text !== raw || !matchesManualInput(this.store, input, manual) ||
                 this.store.one("SELECT id FROM runs WHERE json_extract(data,'$.initialInputId')=? LIMIT 1", input.id))
                 throw new Error('Pending input must be consumed or explicitly reconciled before manual history action');
             inputId = input.id;
@@ -1514,8 +1691,9 @@ export class Controller {
             inputId = randomUUID();
             const source = randomUUID();
             this.store.tx(() => {
+                queue.assertCurrent();
                 this.store.run('INSERT INTO sources VALUES(?,?,?,?)', source, view.conversationId,
-                    JSON.stringify({ kind: 'owner-native-history-action', uid: process.getuid?.(), action: manual.kind }), raw);
+                    JSON.stringify(manualOrigin(manual)), raw);
                 this.store.run('INSERT INTO conversation_inputs VALUES(?,?,?,?,?,?,?,?,?)', inputId, view.conversationId, view.generation,
                     view.workId, source, 'QUEUED', 'manual', raw, JSON.stringify({ manual }));
             });
@@ -1526,7 +1704,68 @@ export class Controller {
     }
     private ordinaryCore: Ordinary | undefined;
     private interactionQuiesced = false;
-    private explicitWaitContinuation(conversationId: string) {
+    private publicationProjectAllowed(project: string | null, required: string) {
+        return assignmentProjects(project, this.options.interactionDelegation?.projectIds).includes(required);
+    }
+    private async publicationWaitGuard({ operationId, resultHash }: PublicationDiagnostic) {
+        this.publicationEngine.assertRefusalCurrent(operationId, resultHash);
+        const checkSoftware = await this.changes.publicationDiagnosticGuard(operationId);
+        return () => {
+            checkSoftware();
+            this.publicationEngine.assertRefusalCurrent(operationId, resultHash);
+        };
+    }
+    private waitingPublication(id: string) {
+        const view = this.interactions.inspect(id);
+        if (view.state !== 'WAITING' || !view.workId || !view.historyRef || !view.nativeSessionId ||
+            this.hasActiveConversationProducer(id) || this.active.has(view.workId) || this.interactionQuiesced ||
+            this.store.one("SELECT 1 FROM goals WHERE conversation=? AND state NOT IN ('COMPLETED','CANCELLED')", id) ||
+            hasPendingOwnerInput(this.store, id)) return;
+        const wait = this.store.one(`SELECT json_extract(data,'$.waitHandles[0]') AS assignmentId
+            FROM conversation_state WHERE conversation=? AND json_array_length(data,'$.waitHandles')=1`, id);
+        if (!wait?.assignmentId) return;
+        const outcome = originalFailedWaitOutcome(this.store, id, wait.assignmentId, 'direct');
+        if (outcome.state !== 'deliverable' || !outcome.publicationDiagnostic) return;
+        const diagnostic = outcome.publicationDiagnostic;
+        if (!this.publicationProjectAllowed(view.projectId, diagnostic.projectId)) return;
+        const fingerprint = hash([diagnostic.digest, view.historyRef, view.nativeSessionId, this.getConversationModelChoice(id)]);
+        return { diagnostic, owner: view.workId, review: { ...diagnostic.review, fingerprint } };
+    }
+    /** The recorded refusal is available for review. No model, execution or publication follows this read. */
+    inspectPublicationWait(id: string) {
+        this.assertOpen();
+        const wait = this.waitingPublication(id);
+        if (!wait) return;
+        const { operationId, resultHash } = wait.diagnostic;
+        try {
+            this.publicationEngine.assertRefusalCurrent(operationId, resultHash);
+            return wait.review;
+        } catch { return; }
+    }
+    queuePublicationWait(id: string, expectedContext: string, assertCurrent: () => void) {
+        const task = (async () => {
+            const current = () => {
+                assertCurrent();
+                this.assertOpen();
+                this.assertTarget(id);
+                const wait = this.waitingPublication(id);
+                if (!wait || wait.review.fingerprint !== expectedContext)
+                    throw Error('Original publication diagnostic changed. Reopen /inputs');
+                return wait;
+            };
+            const { diagnostic, owner } = current();
+            const assertEvidence = await this.publicationWaitGuard(diagnostic);
+            await this.validatePredecessor(owner);
+            await this.interactions.history(id);
+            current();
+            assertEvidence();
+            const receipt = this.explicitWaitContinuation(id, diagnostic.digest);
+            if (!receipt) throw Error('Original publication diagnostic unavailable. Reopen /inputs');
+            return receipt.inputId;
+        })();
+        return this.trackContextInput(task, id);
+    }
+    private explicitWaitContinuation(conversationId: string, publicationDiagnosticDigest?: string) {
         const inspect = () => {
             this.assertOpen();
             if (this.interactionQuiesced)
@@ -1537,11 +1776,11 @@ export class Controller {
                 identity = data.sourceIdentity;
             if (view.state !== 'WAITING' || !data.continuationAuthorized || !identity || identity.conversationId !== conversationId ||
                 identity.workId !== view.workId || identity.runId !== data.runId || identity.generation !== view.generation ||
+                !this.goals.waitAuthority(identity) ||
                 acceptedWaitDirection(this.store, identity, data) !== view.directionRevision || this.active.has(identity.workId) ||
                 this.ordinaryCore?.isBusy(conversationId) || this.interactions.getHandle(conversationId))
                 return null;
-            if (this.store.one("SELECT id FROM conversation_inputs WHERE conversation=? AND state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING')",
-                conversationId))
+            if (hasPendingOwnerInput(this.store, conversationId))
                 return null;
             const work = this.work(identity.workId), run = this.store.one('SELECT * FROM runs WHERE id=?', identity.runId);
             if (!run || run.work !== work.id || run.phase !== 'SETTLED' || JSON.parse(run.data).outcome !== 'waiting' || run.epoch !== work.epoch ||
@@ -1552,13 +1791,16 @@ export class Controller {
             if (!Array.isArray(handles) || !handles.length || new Set(handles).size !== handles.length)
                 return null;
             const results = [], ordinaryIds: string[] = [], requestLimitIds: string[] = [], mergeDiagnosticAssignments: string[] = [];
+            const priorHandoffs: string[] = [];
             for (const id of handles) {
                 const a = this.store.one('SELECT a.*,w.state AS workState FROM conversation_assignments a LEFT JOIN works w ON w.id=a.work WHERE a.id=?', id);
-                if (!a || !['COMPLETE', 'UNAVAILABLE'].includes(a.state) || isWorkSettlementUnconfirmed(a.workState))
+                if (!a || !['COMPLETE', 'UNAVAILABLE'].includes(a.state) || a.workState === 'CANCELLED' ||
+                    isWorkSettlementUnconfirmed(a.workState))
                     return null;
                 if (a.state === 'UNAVAILABLE') {
-                    const outcome = originalFailedWaitOutcome(this.store, conversationId, id);
-                    if (outcome.state !== 'deliverable') return null;
+                    const outcome = originalFailedWaitOutcome(this.store, conversationId, id, publicationDiagnosticDigest ? 'direct' : 'automatic');
+                    if (outcome.state !== 'deliverable' || outcome.publicationDiagnostic?.digest !== publicationDiagnosticDigest) return null;
+                    if (outcome.priorHandoffDigest) priorHandoffs.push(outcome.priorHandoffDigest);
                     results.push({
                         assignmentId: outcome.assignmentId, resultId: outcome.resultId, conversationId: outcome.conversationId,
                         workId: outcome.workId, outcome: outcome.outcome,
@@ -1573,10 +1815,11 @@ export class Controller {
                     }
                     continue;
                 }
-                const result = this.store.one("SELECT id,conversation,work,CASE WHEN length(CAST(data AS BLOB))<=131072 THEN data ELSE NULL END AS data FROM conversation_results WHERE conversation=? AND json_valid(data) AND json_extract(data,'$.assignmentId')=? ORDER BY rowid DESC LIMIT 1",
-                    a.target, a.id);
-                if (!result || result.work !== a.work || result.conversation !== a.target || typeof result.data !== 'string' ||
-                    JSON.parse(result.data).assignmentId !== a.id)
+                const result = latestWaitResult(this.store, a.target, a.id);
+                if (!result || result.work !== a.work || result.conversation !== a.target || typeof result.data !== 'string')
+                    return null;
+                const stored = JSON.parse(result.data);
+                if (stored.assignmentId !== a.id || stored.result?.purpose === 'reviewed-summary' && stored.result.phase !== 'CONFIRMED')
                     return null;
                 results.push({ assignmentId: a.id, resultId: result.id, conversationId: a.target, workId: a.work, outcome: a.state });
             }
@@ -1589,7 +1832,7 @@ export class Controller {
                 digest: ordinaryWaitDiagnosticDigest(this.store, conversationId, identity, ordinaryIds, undefined,
                     requestLimitIds.length ? requestLimitIds : undefined)
             } : undefined;
-            return { view, data, identity, results, ordinaryDiagnosticFence, mergeDiagnosticAssignments };
+            return { view, data, identity, results, ordinaryDiagnosticFence, mergeDiagnosticAssignments, priorHandoffs };
         };
         const before = inspect();
         if (!before)
@@ -1615,6 +1858,8 @@ export class Controller {
                         ...(before.data.acceptedWaitDirection ? { acceptedWaitDirection: before.data.acceptedWaitDirection } : {}),
                         inputId: receipt.inputId, sourceId: receipt.sourceId, directionRevision: receipt.directionRevision,
                         resultIds: before.results.map(r => r.resultId),
+                        ...(before.priorHandoffs.length ? { priorHandoffs: before.priorHandoffs } : {}),
+                        ...(publicationDiagnosticDigest ? { publicationDiagnosticDigest } : {}),
                         ...(before.mergeDiagnosticAssignments.length
                             ? { mergeDiagnosticAssignments: before.mergeDiagnosticAssignments }
                             : {}),
@@ -1664,7 +1909,8 @@ export class Controller {
         return { model: fallback };
     }
     private async resolveConversationOperation(options: import('./interaction-types.js').RunConversationOptions, validateRecipe?: () => void,
-        interruptedRetry = false): Promise<import('./interaction-types.js').ResolvedConversationOptions> {
+        mode?: 'direct' | 'retry' | 'goal'): Promise<import('./interaction-types.js').ResolvedConversationOptions> {
+        const interruptedRetry = mode === 'retry';
         const cid = options.conversationId;
         this.assertOpen();
         this.assertTarget(cid, interruptedRetry);
@@ -1681,6 +1927,7 @@ export class Controller {
                 history: view.historyRef, native: view.nativeSessionId, workVersion: work ? [work.state, work.epoch, work.generation] : null,
                 wait: view.state === 'WAITING' ? {
                     runId: state.runId, identity: state.sourceIdentity, handles: state.waitHandles, authorized: state.continuationAuthorized,
+                    pendingOwnerDeliveries: state.pendingOwnerDeliveries,
                     results: Array.isArray(state.waitHandles) ? state.waitHandles.map((id: string) => {
                         const a = this.store.one('SELECT * FROM conversation_assignments WHERE id=?', id);
                         return [a, a
@@ -1700,40 +1947,81 @@ export class Controller {
             throw new ControllerError('WAIT_SETTLEMENT_UNCONFIRMED', 'Original waiting work needs execution and cleanup reconciliation',
                 'Open /work ' + before.work + ' to inspect the original work', before.work ?? undefined);
         let fingerprint = hash(before);
-        let admissionInputId = options.initialInputId ?? before.inputs.find(input => input.state === 'QUEUED')?.id;
+        let queue = prepareInputQueue(this.store, cid);
+        const requested = options.initialInputId;
+        if (requested !== undefined && queue.appliedInputIds.includes(requested))
+            throw Error('This governed input was already applied. Select a pending request instead.');
+        let admissionInputId = requested ?? queue.pending.find(input => input.state === 'QUEUED')?.id;
         const retainedWait = !interruptedRetry && before.state === 'IDLE' && admissionInputId !== undefined &&
             before.continuation?.inputId === admissionInputId;
+        const selected = before.inputs.find(input => input.id === admissionInputId);
+        if (!retainedWait && selected?.text.startsWith(explicitWaitResultPrefix) &&
+            JSON.parse(selected.sourceOrigin)?.kind === 'agent-conversation-input')
+            throw Error('Original WAIT receipt required to deliver a retained dependency result');
         let waitProof = retainedWait ? queuedWaitContinuation(this.store, cid, admissionInputId) : undefined;
         if (retainedWait && !waitProof) throw Error('Retained dependency result changed or is unavailable; reopen /inputs');
         if (before.project && !this.options.runtimeProfile)
             throw Error('Explicit runtime profile required for project conversation');
+        const projectDirectory = before.project ? requireProjectDirectory(this.registeredProject(before.project).root) : undefined;
+        const assignedDirectory = selected && JSON.parse(selected.data)?.assignedDirectory;
+        if (assignedDirectory !== undefined && (!projectDirectory || projectDirectoryDigest(projectDirectory) !== assignedDirectory))
+            throw new ProjectDirectoryUnavailable();
         const assertModelCurrent = () => {
             validateRecipe?.();
             this.assertOpen();
             this.assertTarget(cid, interruptedRetry);
             options.signal?.throwIfAborted();
-            assertOrdinaryWaitDiagnosticCurrent(this.store, cid, admissionInputId);
+            assertOrdinaryWaitDiagnosticCurrent(this.store, cid, admissionInputId, waitProof?.retryOf);
             if (waitProof && queuedWaitContinuation(this.store, cid, admissionInputId!)?.digest !== waitProof.digest)
                 throw Error('Retained dependency result changed before dispatch; reopen /inputs');
             if (this.interactionQuiesced || hash(snapshot()) !== fingerprint)
                 throw Error('APPLICATION_MODEL_UNAVAILABLE: conversation target/model/input changed during resolution');
+            queue.assertDeliveryCurrent();
+            if (projectDirectory) requireProjectDirectory(projectDirectory.root, projectDirectory);
         };
+        // A refusal is a diagnostic for a direct resume. Automatic and goal
+        // continuations cannot turn it into a fresh publication request.
+        let diagnostic = waitProof?.publicationDiagnostic;
+        let assertPublicationCurrent: (() => void) | undefined;
+        const waiting = before.wait?.results;
+        if (mode === 'direct' && !admissionInputId && waiting?.length === 1 && waiting[0][0]?.state === 'UNAVAILABLE' &&
+            JSON.parse(waiting[0][0].data).operation === 'effect-publication') {
+            const outcome = originalFailedWaitOutcome(this.store, cid, waiting[0][0].id, 'direct');
+            if (outcome.state === 'deliverable') diagnostic = outcome.publicationDiagnostic;
+        }
+        if (diagnostic) {
+            if (mode !== 'direct' || options.manual || !this.publicationProjectAllowed(before.project, diagnostic.projectId))
+                throw Error('Original publication diagnostic requires explicit continuation with current project authority');
+            assertPublicationCurrent = await this.publicationWaitGuard(diagnostic);
+            assertPublicationCurrent();
+            assertModelCurrent();
+        }
         const { model: explicit, applicationConversation, ...common } = options;
         const finish = (model: import('../pi/session.js').PiModelSelection, modelMode: import('./interaction-types.js').ConversationModelMode): import('./interaction-types.js').ResolvedConversationOptions => {
             const assertBinding = () => {
                 assertModelCurrent();
+                assertPublicationCurrent?.();
+                if (diagnostic && diagnostic.modelIdentity !== hash(modelConfigurationIdentity(model)))
+                    throw Error('Original publication diagnostic requires the original model configuration');
                 if (modelMode.kind === 'application' && before.choice.kind === 'managed')
                     this.assertApplicationModelSource(model, before.choice);
             };
             assertBinding();
             let supersedeWait: import('./interaction-types.js').ResolvedConversationOptions['supersedeWait'];
-            if (!options.manual && !options.userBash) {
+            if (!options.manual) {
                 let continuation: { inputId: string; sourceId: string } | undefined;
-                const selected = before.inputs.find(input => input.state === 'QUEUED' && (!options.initialInputId || input.id === options.initialInputId));
+                const selected = before.inputs.find(input => input.state === 'QUEUED' && input.id === admissionInputId);
                 const direction = before.ownerDirection, wait = before.wait;
-                const owner = selected && selected.generation === before.generation && selected.sourceConversation === cid &&
-                    JSON.parse(selected.sourceOrigin).kind === 'owner-conversation-input' && direction?.source === selected.source &&
-                    JSON.parse(direction.data).inputId === selected.id;
+                const origin = selected && JSON.parse(selected.sourceOrigin);
+                // Only direct owner entry can select a request carried from the
+                // preceding change. Its submitted generation belongs to that work.
+                const pending = wait && mode === 'direct' && queue.pending.find(row => row.id === admissionInputId);
+                const owner = selected && selected.sourceConversation === cid &&
+                    origin.kind === 'owner-conversation-input' && origin.uid === process.getuid?.() && direction?.source === selected.source &&
+                    JSON.parse(direction.data).inputId === selected.id && (selected.generation === before.generation ||
+                        pending && carriedOwnerDelivery(this.store, pending, {
+                            conversationId: cid, projectId: before.project, workId: before.work, generation: before.generation
+                        }, wait));
                 if (before.state === 'WAITING' && owner) {
                     if (!wait?.authorized || !wait.identity || wait.identity.conversationId !== cid || wait.identity.workId !== before.work ||
                         wait.identity.runId !== wait.runId || wait.identity.generation !== before.generation || !Array.isArray(wait.handles) ||
@@ -1755,19 +2043,21 @@ export class Controller {
                                 sourceId: selected.source, directionRevision: before.direction, newRunId
                             }
                         }), cid);
+                        return { replaced: wait.identity };
                     };
                 }
                 else if (waitProof) {
                     continuation = before.continuation;
                 }
-                else if (!options.initialInputId) {
-                    const receipt = this.explicitWaitContinuation(cid);
+                else if (options.initialInputId === undefined) {
+                    const receipt = this.explicitWaitContinuation(cid, diagnostic?.digest);
                     if (before.state === 'WAITING' && !receipt)
                         throw Error('WAIT continuation unavailable; retain original authorization and results');
                     if (receipt) {
                         continuation = receipt;
                         admissionInputId = receipt.inputId;
                         const after = snapshot();
+                        queue = prepareInputQueue(this.store, cid);
                         fingerprint = hash(after);
                         waitProof = queuedWaitContinuation(this.store, cid, receipt.inputId);
                         if (!waitProof)
@@ -1780,21 +2070,28 @@ export class Controller {
                     throw Error('WAIT input lacks current owner attribution; retain original authorization');
                 if (continuation) {
                     const { inputId: expectedInputId, sourceId } = continuation;
-                    common.initialInputId = expectedInputId;
+                    admissionInputId = expectedInputId;
                     supersedeWait = (inputId, newRunId) => {
                         assertBinding();
                         const data = JSON.parse(this.store.one('SELECT data FROM conversation_state WHERE conversation=?', cid).data);
                         const receipt = data.explicitContinuation;
-                        if (inputId !== expectedInputId || receipt?.inputId !== inputId || receipt.sourceId !== sourceId)
+                        if (!waitProof || inputId !== expectedInputId || receipt?.inputId !== inputId || receipt.sourceId !== sourceId)
                             throw Error('WAIT successor input changed before reservation');
                         this.store.run('UPDATE conversation_state SET data=? WHERE conversation=?', JSON.stringify({
                             ...data,
                             explicitContinuation: { ...receipt, newRunId }
                         }), cid);
+                        return waitProof.bindDelivery?.(newRunId);
                     };
                 }
             }
-            return { ...common, model, modelMode, assertModelCurrent: assertBinding, ...(supersedeWait ? { supersedeWait } : {}) };
+            // Dispatch exactly the request whose source and directory were checked.
+            if (admissionInputId !== undefined) common.initialInputId = admissionInputId;
+            return {
+                ...common, model, modelMode, projectDirectory, assertModelCurrent: assertBinding,
+                pendingInputIds: queue.pending.map(input => input.id),
+                ...(assertPublicationCurrent ? { assertPublicationCurrent } : {}), ...(supersedeWait ? { supersedeWait } : {})
+            };
         };
         if (applicationConversation) {
             if (before.choice.kind !== 'managed' || before.choice.revision !== applicationConversation.choiceRevision || !this.applicationModelResolver)
@@ -1834,6 +2131,9 @@ export class Controller {
         return finish(explicit, { kind: 'explicit', provider: explicit.provider, modelId: explicit.modelId });
     }
     runConversation(options: import('./interaction-types.js').RunConversationOptions) {
+        return this.admitConversation(options, 'direct');
+    }
+    private admitConversation(options: import('./interaction-types.js').RunConversationOptions, mode: 'direct' | 'goal', validate?: () => void) {
         this.assertOpen();
         this.assertExecutionAdmission();
         options = captureConversationOptions(options);
@@ -1841,20 +2141,26 @@ export class Controller {
         this.assertTarget(options.conversationId);
         if (this.interactionQuiesced)
             throw new Error('Interaction host admission quiesced; input remains queued');
-        return this.ordinary.run(options);
+        return this.ordinary.run(options, undefined, mode, validate);
     }
     private get ordinary(): Ordinary {
         return this.ordinaryCore ??= new Ordinary({
             busyWork: id => this.integrationGrantBusy(id), goals: this.goals, store: this.store, interactions: this.interactions,
             capacity: this.capacity, completed: this.completed, options: this.options,
             assertApplicationSource: (model, desired) => this.assertApplicationModelSource(model, desired),
-            resolveOperation: (request, validateRecipe, interruptedRetry) => this.resolveConversationOperation(request, validateRecipe, interruptedRetry),
+            resolveOperation: (request, validateRecipe, mode) => this.resolveConversationOperation(request, validateRecipe, mode),
             assignmentModelRequest: (id, fallback, mode) => this.assignmentModelRequest(id, fallback, mode), assertOpen: () => {
                 this.assertOpen();
                 this.assertExecutionAdmission();
                 if (this.interactionQuiesced)
                     throw new Error('Interaction admission quiesced');
-            }, assertTarget: (cid, interruptedRetry) => this.assertTarget(cid, interruptedRetry), entry: r => this.entry(r),
+            },
+            // Shutdown joins already admitted assignment publication before releasing the store.
+            assertSettlementOwner: () => {
+                this.releaseOwner.assertCurrent();
+                this.assertExecutionAdmission();
+            },
+            assertTarget: (cid, interruptedRetry) => this.assertTarget(cid, interruptedRetry), entry: r => this.entry(r),
             patchRun: (r, p, d) => this.patchRun(r, p, d), register: (w, h) => {
                 if (this.active.has(w))
                     throw new Error('Work busy');
@@ -1871,10 +2177,7 @@ export class Controller {
                 this.active.delete(w);
             }, ownerRootProfile: () => this.effects.ownerRootProfile(),
             activateEffects: (w, inAdmission) => this.effects.activateOwnerRoot(w, undefined, inAdmission),
-            effectContext: w => ({
-                integration: this.effects.grantContext(w), publication: this.publicationEngine.grantContext(w),
-                merge: this.effects.merges.grantContext(w)
-            }),
+            effectContext: w => this.effects.grantContext(w),
             effectControls: (identity, onQueue) => ({
                 merge: async (input: {
                     reviewedAssignmentId: string;
@@ -1963,9 +2266,10 @@ export class Controller {
             observe: (r, d) => this.observeOperation(r, d), reconcile: (r, w) => this.reconcileRun(r, w),
             validateHistory: w => this.validatePredecessor(w),
             cancelAssignment: (assignmentId, reason, actor) => this.cancelProvenance({ assignmentId, reason, actor }),
-            verificationEvidence: work => this.changes.inspectVerificationEvidence(work), inspectResult: work => this.changes.inspectResult(work),
+            verificationEvidence: work => this.changes.readVerificationEvidence(work),
+            inspectResult: work => this.changes.readResult(work),
             assignmentOwnerAction: (work, prospectiveHeldInput) => this.changes.inspectAssignmentOwnerAction(work, prospectiveHeldInput),
-            launchChange: async (assignmentId, request) => {
+            launchChange: async (assignmentId, request, directory) => {
                 if (this.interactionQuiesced)
                     throw new Error('Interaction admission quiesced');
                 const assignment = this.store.one('SELECT * FROM conversation_assignments WHERE id=?', assignmentId);
@@ -1988,8 +2292,8 @@ export class Controller {
                         throw Error('APPLICATION_MODEL_UNAVAILABLE: retained explicit recipe required');
                     consumeGovernedAssignmentInput(this.store, assignmentId, retained.id, inputAdmission);
                     return baseline
-                        ? this.changes.drive({ workId: retained.id, applicationModel: { version: 1, baselineRevision: baseline.revision } })
-                        : this.changes.drive({ workId: retained.id, model: request.model! });
+                        ? this.changes.drive({ workId: retained.id, applicationModel: { version: 1, baselineRevision: baseline.revision } }, directory)
+                        : this.changes.drive({ workId: retained.id, model: request.model! }, directory);
                 }
                 const input = this.store.one('SELECT * FROM conversation_inputs WHERE id=?', data.inputId);
                 if (!input || input.state !== 'QUEUED' || this.interactions.inspect(assignment.target).directionRevision !== data.observedTargetRevision)
@@ -2012,14 +2316,20 @@ export class Controller {
                         {
                             kind: 'agent-governed-assignment', actor: data.source, delegationRoot: data.delegationRoot,
                             sourceEvent: data.instructionsSource, conversationId: assignment.target, assignmentId
-                        });
+                        }, directory, inputAdmission);
                 } finally { this.assignmentPreparations.delete(preparation); }
                 validateContextAssignmentLaunch(this.store, assignmentId, 'captured');
                 if (this.store.one('SELECT work FROM conversation_assignments WHERE id=?', assignmentId)?.work !== begun.workId)
                     throw new Error('Original assignment work changed during capture; inspect retained work');
                 if (this.store.one('SELECT state FROM conversation_assignments WHERE id=?', assignmentId).state === 'CANCELLED')
                     throw new Error('Assigned task cancelled during capture');
-                this.store.run('UPDATE conversation_state SET work=? WHERE conversation=?', begun.workId, assignment.target);
+                if (this.store.one('SELECT work FROM conversation_state WHERE conversation=?', assignment.target)?.work !== begun.workId)
+                    throw new Error('Original assignment target changed during capture; inspect retained work');
+                if (!begun.baseVersion) {
+                    if (begun.state === 'ACTIVE')
+                        retireFailedAssignmentInput(this.store, assignmentId, begun.workId, inputAdmission);
+                    return begun;
+                }
                 consumeGovernedAssignmentInput(this.store, assignmentId, begun.workId, inputAdmission);
                 if (baseline)
                     return this.changes.drive({ workId: begun.workId, applicationModel: { version: 1, baselineRevision: baseline.revision } });
@@ -2033,15 +2343,17 @@ export class Controller {
         return this.changeCore ??= new ChangeCore({
             store: this.store, options: this.options, state: this.state, assertOwner: () => { this.releaseOwner.assertCurrent(); },
             assertApplicationSource: model => this.assertApplicationModelSource(model), assertOpen: () => this.assertOpen(),
-            assertApplicationAdmission: work => {
+            assertApplicationAdmission: (work, recovery) => {
                 if (work) {
                     this.assertWorkTarget(work);
-                    this.effects.assertActivated(work);
+                    this.effects.assertActivated(work, recovery);
                 }
                 else
                     this.assertExecutionAdmission();
             },
-            admit: (p, k, r, invocation, baseline, initialize) => this.admit(p, k, r, undefined, 'work', invocation, baseline, undefined, initialize),
+            projectDirectory: (id, expected) => requireProjectDirectory(this.registeredProject(id).root, expected),
+            admit: (p, k, r, invocation, baseline, limits, initialize) =>
+                this.admit(p, k, r, undefined, 'work', invocation, baseline, undefined, { limits, initialize }),
             applicationModelResolverInstalled: () => !!this.applicationModelResolver, resolveApplicationRole: request => {
                 this.assertOpen();
                 this.assertExecutionAdmission();
@@ -2054,7 +2366,9 @@ export class Controller {
                     throw new Error('Interaction admission quiesced');
                 return this.capacity.acquire(request);
             }, allocateRole: options => this.interactions.allocateRole(options), nativeLifecycle: this.interactions.lifecycle,
-            sourceImpacts: (w, presentOrigin) => this.interactions.impacts(w, presentOrigin), coordination: identity => {
+            sourceImpacts: (w, presentOrigin) => this.interactions.impacts(w, presentOrigin),
+            roleContinuationInputs: (identity, manager) => this.interactions.roleContinuationInputs(identity, manager),
+            coordination: identity => {
                 const project = this.work(identity.workId).project;
                 const { wait, ...strict } = coordination({
                     store: this.store, interactions: this.interactions, identity, entry: () => this.entry(identity.runId),
@@ -2092,8 +2406,9 @@ export class Controller {
         this.changes.recover();
         this.capacity.recover();
         this.interactions.recover();
+        this.goals.recoverCancelledInputs();
         this.effects.recover();
-        const interrupted = this.store.tx(() => reconcileInterruptedGovernedAssignments(this.store));
+        const interrupted = reconcileInterruptedGovernedAssignments(this.store);
         for (const coordinator of interrupted) this.interactions.assignmentChanged(coordinator);
         if (interrupted.length) this.goals.observeDependencies();
     }
@@ -2217,7 +2532,7 @@ export class Controller {
     configureRepositoryConfigurationCredential(options: import('./configuration-types.js').RepositoryConfigurationCredential) { return this.configurationEngine.configure(options); }
     registerRepositoryConfigurationTarget(options: import('./configuration-types.js').RegisterRepositoryConfigurationTarget) { return this.configurationEngine.register(options); }
     previewRepositoryConfiguration(options: import('./configuration-types.js').PreviewRepositoryConfiguration) { return this.configurationEngine.preview(options); }
-    applyRepositoryConfiguration(options: import('./configuration-types.js').RepositoryConfigurationOperation) { return this.configurationEngine.apply(options); }
+    applyRepositoryConfiguration(options: import('./configuration-types.js').ApplyRepositoryConfiguration) { return this.configurationEngine.apply(options); }
     reconcileRepositoryConfiguration(options: import('./configuration-types.js').RepositoryConfigurationOperation) { return this.configurationEngine.reconcile(options); }
     auditRepositoryConfiguration(options: import('./configuration-types.js').RepositoryConfigurationOperation) { return this.configurationEngine.audit(options); }
     guideRepositoryConfiguration(options: {
@@ -2225,7 +2540,9 @@ export class Controller {
         branch: string;
         signal?: AbortSignal;
     }) { return this.configurationEngine.guide(options); }
-    inspectRepositoryConfiguration(planId: string) { return this.configurationEngine.inspect(planId); }
+    /** Reading a retained plan must not trigger management-only recovery or settle pending runs. */
+    inspectRepositoryConfiguration(planId: string) { return this.effects.configurations.inspect(planId); }
+    inspectRepositoryRevisionSource(planId: string) { return this.effects.configurations.revisionSource(planId); }
     private get publicationEngine() { return this.effects.publications; }
     configurePublicationDelegations(configs: readonly PublicationDelegationConfig[]) { return this.publicationEngine.configureDelegations(configs); }
     configurePublicationCredential(options: PublicationCredential) { return this.publicationEngine.configure(options); }
@@ -2238,7 +2555,7 @@ export class Controller {
         targetId: string;
         operationId?: string;
         signal?: AbortSignal;
-    }) { return this.publicationEngine.prepareContributionOwner(options); }
+    }, credential?: PublicationCredential) { return this.publicationEngine.prepareContributionOwner(options, credential); }
     prepareOwnerPublication(options: PrepareOwnerPublication) {
         if (options.workId)
             this.assertWorkTarget(options.workId);
@@ -2247,11 +2564,11 @@ export class Controller {
     dispatchPublication(options: {
         operationId: string;
         signal?: AbortSignal;
-    }) { this.assertOperationTarget(options.operationId); return this.publicationEngine.dispatch(options); }
+    }, credential?: PublicationCredential) { this.assertOperationTarget(options.operationId); return this.publicationEngine.dispatch(options, credential); }
     reconcilePublication(options: {
         operationId: string;
         signal?: AbortSignal;
-    }) { return this.publicationEngine.reconcile(options); }
+    }, credential?: PublicationCredential) { return this.publicationEngine.reconcile(options, credential); }
     inspectPublication(operationId: string) { return this.publicationEngine.inspect(operationId); }
     listPublications(options: {
         limit?: number;
@@ -2261,18 +2578,15 @@ export class Controller {
     inspectPublicationPreparation(operationId: string) { return this.publicationEngine.preparationContext(operationId); }
     inspectPublicationDispatch(operationId: string) { return this.publicationEngine.dispatchContext(operationId); }
     inspectPublicationReconciliation(operationId: string) { return this.publicationEngine.reconciliationContext(operationId); }
-    configureHostedIntegrationCredential(options: {
-        token: string;
-        limits?: Partial<import('../platform/github-transport.js').ReadLimits>;
-    }) { this.effects.configureNormalHosted(options); }
-    configureMergeCredential(options: import('./merge-types.js').MergeCredential) {
+    configureHostedIntegrationCredential(options: NormalHostedIntegrationCredential) { this.effects.configureNormalHosted(options); }
+    configureMergeCredential(options: MergeCredential) {
         this.assertNoApplicationMutation();
         this.effects.merges.configure(options);
     }
     inspectMergeRegistration(options: import('./merge-types.js').RegisterMergeTarget) { return this.effects.merges.inspectRegistration(options); }
-    registerMergeTarget(options: import('./merge-types.js').RegisterMergeTarget, signal?: AbortSignal, validate?: () => void) {
+    registerMergeTarget(options: import('./merge-types.js').RegisterMergeTarget, signal?: AbortSignal, validate?: () => void, credential?: MergeCredential) {
         this.assertNoApplicationMutation();
-        return this.effects.merges.register(options, signal, validate);
+        return this.effects.merges.register(options, signal, validate, credential);
     }
     delegateMerge(options: import('./merge-types.js').DelegateMerge, validate?: () => void) {
         this.assertWorkTarget(options.workId);
@@ -2365,13 +2679,14 @@ export class Controller {
         this.assertOpen();
         return this.effects.merges.inspectOwnerPreparation(workId, targetId, branchOperationId, this.integrationGrantBusy(workId));
     }
-    prepareOwnerMerge(workId: string, targetId: string, branchOperationId: string, signal?: AbortSignal, validate?: () => void) {
+    prepareOwnerMerge(workId: string, targetId: string, branchOperationId: string, signal?: AbortSignal, validate?: () => void,
+        credential?: MergeCredential) {
         this.assertWorkTarget(workId);
         this.assertNoApplicationMutation();
         return this.effects.merges.prepareOwner(workId, targetId, branchOperationId, signal, validate, () => {
             if (this.integrationGrantBusy(workId))
                 throw Error('Original merge owner work busy');
-        });
+        }, credential);
     }
     dispatchMerge(operationId: string, signal?: AbortSignal) {
         this.assertOperationTarget(operationId);
@@ -2401,7 +2716,7 @@ export class Controller {
         operationId: string;
         expectedContext: string;
         signal?: AbortSignal;
-    }, validate: () => unknown) {
+    }, validate: () => unknown, credential?: MergeCredential) {
         this.assertOperationTarget(input.operationId);
         this.assertNoApplicationMutation();
         const captured = { ...input };
@@ -2417,7 +2732,7 @@ export class Controller {
         return this.effects.merges.prepareRetained(captured.operationId, captured.signal, () => {
             if (validate() !== undefined)
                 throw Error('Synchronous original merge preparation validation required');
-        }, admission).then(result => {
+        }, admission, credential).then(result => {
             if (result.ownerHandoff) publish(result);
             return result;
         }, error => {
@@ -2441,7 +2756,7 @@ export class Controller {
         operationId: string;
         expectedContext: string;
         signal?: AbortSignal;
-    }, validate: () => unknown) {
+    }, validate: () => unknown, credential?: MergeCredential) {
         this.assertOpen();
         this.assertNoApplicationMutation();
         const captured = { ...input };
@@ -2453,7 +2768,7 @@ export class Controller {
         return this.effects.merges.reconcile(captured.operationId, undefined, captured.signal, () => {
             if (validate() !== undefined)
                 throw Error('Synchronous original merge read validation required');
-        }, admission);
+        }, admission, credential);
     }
     listMerges(options: {
         workId?: string;
@@ -2471,7 +2786,7 @@ export class Controller {
         gitProfile?: import('./effect-types.js').EffectsProfile;
         signal?: AbortSignal;
         validate?: () => void;
-    }) { return this.effects.registerHosted(options, controls); }
+    }, credential?: NormalHostedIntegrationCredential) { return this.effects.registerHosted(options, controls, credential); }
     delegateHostedIntegration(options: import('./hostedintegration.js').DelegateHostedIntegration) {
         const row = this.store.one('SELECT data FROM effect_targets WHERE id=?', options.targetId);
         if (!row || JSON.parse(row.data).kind !== 'github-existing-ref')
@@ -2507,8 +2822,8 @@ export class Controller {
             const current = this.inspectIntegrationDelegation(captured.workId, captured.targetId);
             if (!current.eligible || current.fingerprint !== captured.expectedContext)
                 throw Error('Original integration delegation context changed or is held; inspect it before another action');
-            if (!Number.isSafeInteger(captured.operationLimit) || captured.operationLimit < 1 || captured.operationLimit > 100)
-                throw Error('Finite integration operation limit1..100 required');
+            if (!isDelegationLimit(captured.operationLimit))
+                throw Error('Integration operation limit must be an integer between 1 and 100');
             if (current.existing && current.existing.operationLimit !== captured.operationLimit)
                 throw Error('Original grant cannot be replaced or reset');
             return current;
@@ -2534,8 +2849,8 @@ export class Controller {
         this.assertOpen();
         this.assertNoApplicationMutation();
         const captured = { ...input };
-        if (typeof captured.reason !== 'string' || !captured.reason.trim() || Buffer.byteLength(captured.reason) > 4096)
-            throw Error('A bounded owner renewal reason of1..4096 bytes is required');
+        if (!isOwnerRecoveryReason(captured.reason))
+            throw Error('Enter a nonblank owner renewal reason of at most 4,096 bytes');
         const check = () => {
             this.assertOpen();
             if (validate() !== undefined)
@@ -2627,16 +2942,19 @@ export class Controller {
     prepareFirstIntegration(options: PrepareIntegration & {
         expectedContext: string;
         gitProfile?: import('./effect-types.js').EffectsProfile;
-    }, validate?: () => void, onAllocated?: (operationId: string) => void) {
+    }, validate?: () => void, onAllocated?: (operationId: string) => void, credential?: NormalHostedIntegrationCredential) {
         this.assertWorkTarget(options.workId);
-        return this.effects.prepareFirst(options, validate, onAllocated);
+        return this.effects.prepareFirst(options, validate, onAllocated, credential);
     }
     inspectIntegrationPreparation(operationId: string) { return this.effects.preparationContext(operationId); }
     prepareRetainedIntegration(options: PrepareIntegration & {
         operationId: string;
         expectedContext: string;
         gitProfile?: import('./effect-types.js').EffectsProfile;
-    }, validate?: () => void) { this.assertWorkTarget(options.workId); return this.effects.prepareRetained(options, validate); }
+    }, validate?: () => void, credential?: NormalHostedIntegrationCredential) {
+        this.assertWorkTarget(options.workId);
+        return this.effects.prepareRetained(options, validate, credential);
+    }
     inspectIntegrationReauthorization(operationId: string) { this.assertOpen(); return this.effects.reauthorizationContext(operationId); }
     reauthorizeOwnerIntegration(input: {
         operationId: string;
@@ -2661,33 +2979,46 @@ export class Controller {
         gitProfile?: import('./effect-types.js').EffectsProfile;
         gitBinaryIdentity?: import('../effects/types.js').NativeGitFileMetadata;
         signal?: AbortSignal;
-    }, validate?: () => void) { this.assertOperationTarget(options.operationId); return this.effects.dispatchRetained(options, validate); }
+    }, validate?: () => void, credential?: NormalHostedIntegrationCredential) {
+        this.assertOperationTarget(options.operationId);
+        return this.effects.dispatchRetained(options, validate, credential);
+    }
     inspectIntegrationReconciliation(operationId: string) { return this.effects.reconciliationContext(operationId); }
     reconcileRetainedIntegration(options: {
         operationId: string;
         expectedContext: string;
         gitProfile?: import('./effect-types.js').EffectsProfile;
         signal?: AbortSignal;
-    }, validate?: () => void) { return this.effects.reconcileRetained(options, validate); }
+    }, validate?: () => void, credential?: NormalHostedIntegrationCredential) {
+        return this.effects.reconcileRetained(options, validate, credential);
+    }
     inspectEffect(operationId: string) {
         return this.effects.inspect(operationId);
     }
-    private assertOwnerChangeIdle(cid: string) {
-        const view = this.interactions.inspect(cid);
+    private ownerChangeHold(view: ConversationView) {
+        const cid = view.conversationId;
         const state = JSON.parse(this.store.one('SELECT data FROM conversation_state WHERE conversation=?', cid).data);
         if (this.lifecycleBusy.has(cid) || this.ordinaryCore?.isBusy(cid) || this.interactions.getHandle(cid) ||
             !['IDLE', 'WAITING'].includes(view.state) || state.dialogs?.length || Object.hasOwn(state, 'role'))
-            throw Error('Settle the original conversation producer before managed work');
-        const reasons = lifecycleReasons(this.store, cid)
+            return { kind: 'busy' as const };
+        const reasons = conversationLifecycle(this.store, cid, 'resources').reasons
             .filter(reason => /^(input:|run:|capacity:|dependency:|assignment:|effect:)/u.test(reason));
-        if (reasons.length) {
+        if (reasons.length) return { kind: 'pending' as const, reasons };
+        if (this.store.one("SELECT id FROM goals WHERE conversation=? AND state NOT IN ('COMPLETED','CANCELLED')", cid))
+            return { kind: 'goal' as const };
+    }
+    private assertOwnerChangeIdle(cid: string) {
+        const hold = this.ownerChangeHold(this.interactions.inspect(cid));
+        if (hold?.kind === 'busy')
+            throw Error('Settle the original conversation producer before managed work');
+        if (hold?.kind === 'pending') {
             throw Object.assign(Error('Earlier conversation requests or work still need attention. Open /inputs to review sent requests before starting a project task.'),
                 {
-                    recovery: 'Use /inputs to review safe retry or withdrawal. For unresolved execution, inspect /work. Original obligations: ' + reasons.join(';'),
+                    recovery: 'Use /inputs to review safe retry or withdrawal. For unresolved execution, inspect /work. Original obligations: ' + hold.reasons.join(';'),
                 });
         }
-        if (this.store.one("SELECT id FROM goals WHERE conversation=? AND state NOT IN ('COMPLETED','CANCELLED')", cid))
-            throw Error('Finish or cancel the original goal before explicit managed work');
+        if (hold?.kind === 'goal')
+            throw Error('Finish or cancel the original goal before explicit managed work. Open /goal to review it.');
     }
     /** Read-only owner route; neither view selection nor inspection dispatches work. */
     conversationChange(conversationId: string) {
@@ -2707,6 +3038,9 @@ export class Controller {
     private ownerChangeStartRoute(conversationId: string, projectId: string) {
         const route = ownerChangeRoute(this.store, conversationId, projectId);
         if (route.workId) return { ...route, allowance: undefined };
+        if (isGoalReviewConversation(this.store, conversationId))
+            throw new ControllerError('GOAL_REVIEW_CONVERSATION', 'A goal review conversation cannot start a new managed change',
+                'Return to the original owner conversation or create a new conversation in this project');
         // Existing families keep their anchor. Only an unbound ordinary cursor
         // initializes a family from that cursor during owner admission.
         const { binding, view } = route.snapshot;
@@ -2715,8 +3049,8 @@ export class Controller {
         if (sourceWorkId !== null && !lineage)
             throw Error('Original shared allowance is missing');
         const balances = lineage ? lineageAllowance(this.store, lineage) : {
-            execution: { limit: defaultConversationExecutionLimit(), consumed: 0, reserved: 0 },
-            resolution: { limit: defaultConversationResolutionLimit(), consumed: 0, reserved: 0 },
+            execution: { limit: operationalDefaults.workExecution, consumed: 0, reserved: 0 },
+            resolution: { limit: operationalDefaults.workExecution, consumed: 0, reserved: 0 },
         };
         if (Object.values(balances).some(({ limit, consumed, reserved }) => ![limit, consumed, reserved].every(Number.isSafeInteger) ||
             limit < 0 || consumed < 0 || reserved < 0 || consumed + reserved > limit))
@@ -2734,7 +3068,8 @@ export class Controller {
         const view = this.interactions.inspect(conversationId);
         if (!view.projectId) return { workId: null, allowance: undefined };
         const { workId, allowance } = this.ownerChangeStartRoute(conversationId, view.projectId);
-        return { workId, allowance };
+        const hold = workId ? undefined : this.ownerChangeHold(view)?.kind;
+        return { workId, allowance, hold };
     }
     /** The owned terminal operation can exist before allocation or without a durable work link. */
     inspectConversationChangeOperation(conversationId: string): { workId: string | null } | undefined {
@@ -2785,6 +3120,11 @@ export class Controller {
             this.completedCore?.changed();
             if (!this.interactionQuiesced && !this.closing)
                 this.ordinaryCore?.resumeAuthorized();
+        }).then(result => {
+            // A stopped owner was still supervised when drive produced its
+            // view. Report the actual recovery step once that guard is gone.
+            return !this.closing && (result.state === 'CANCELLED' || result.state === 'INTERRUPTED')
+                ? this.changes.inspect(result.workId) : result;
         });
         return operation.done;
     }
@@ -2800,7 +3140,7 @@ export class Controller {
             throw Error('Managed work conversation or model selection changed; reopen its action');
         return view;
     }
-    startConversationChange(input: StartConversationChangeOptions): Promise<ChangeView> {
+    startConversationChange(input: StartConversationChangeOptions, reviewed?: ProjectSourceIdentity): Promise<ChangeView> {
         const captured = {
             ...input, ...(input.ownerRequirements
                 ? { ownerRequirements: structuredClone(input.ownerRequirements) }
@@ -2837,6 +3177,7 @@ export class Controller {
         if (route.allowance?.developmentPolicyHold)
             throw new ControllerError('RETAINED_DEVELOPMENT_POLICY', route.allowance.developmentPolicyHold,
                 'Inspect and continue the original governed work; policy counters cannot restart', route.allowance.sourceWorkId ?? undefined);
+        const directory = requireProjectDirectory(this.registeredProject(view.projectId).root, reviewed);
         return this.ownConversationChange(cid, null, captured.signal, async (operation, signal) => {
             signal.throwIfAborted();
             this.ownerChangeSnapshot(captured);
@@ -2845,13 +3186,13 @@ export class Controller {
                     kind: 'owner-conversation-change', uid: process.getuid?.(), conversationId: cid, expectedGeneration: view.generation,
                     expectedModelRevision: captured.expectedModelRevision, routeFingerprint: hash(route.snapshot),
                     allowanceFingerprint: hash(route.allowance ?? null), ownerToken: operation.token
-                });
+                }, directory);
             operation.starting = false;
             operation.workId = begun.workId;
             if (signal.aborted || this.work(begun.workId).state !== 'ACTIVE')
                 return this.changes.inspect(begun.workId);
             this.effects.activateOwnerRoot(begun.workId);
-            if (signal.aborted)
+            if (signal.aborted || !begun.baseVersion)
                 return this.changes.inspect(begun.workId);
             const model = this.getWorkApplicationModelBaseline(begun.workId);
             return this.changes.drive({
@@ -2864,7 +3205,7 @@ export class Controller {
             });
         });
     }
-    resumeConversationChange(input: ResumeConversationChangeOptions): Promise<ChangeView> {
+    resumeConversationChange(input: ResumeConversationChangeOptions, reviewedDirectory?: ProjectSourceIdentity): Promise<ChangeView> {
         const captured = {
             ...input, expectedReview: input.expectedReview && structuredClone(input.expectedReview),
             ...(input.model ? { model: captureNativeModelSelection(input.model) } : {})
@@ -2894,9 +3235,11 @@ export class Controller {
             throw Error('Replan requires reviewed active work in its original project');
         const assertRoute = () => {
             this.ownerChangeSnapshot(captured);
+            if (directory) requireProjectDirectory(directory.root, directory);
             if (expectedResumeDirections !== undefined && this.inspectChangeResumeDirections(work.id).fingerprint !== expectedResumeDirections)
                 throw Error('Retained directions changed before resume; review the original work again');
-            const route = view.projectId ? ownerChangeRoute(this.store, view.conversationId, view.projectId) : { workId: null };
+            const route = view.projectId ? ownerChangeRoute(this.store, view.conversationId, view.projectId,
+                captured.resumeCancelled ? work.id : undefined) : { workId: null };
             if (route.workId !== work.id && !(route.workId === null && !view.workId && !JSON.parse(work.data).conversation))
                 throw Error('Use the original source conversation for this retained work');
         };
@@ -2905,6 +3248,7 @@ export class Controller {
             throw Error('Retained application work cannot use a replacement external model');
         if (!baseline && !captured.model)
             throw Error('The original work requires its explicit external model profile');
+        const directory = this.changeCaptureDirectory({ workId: work.id }, reviewedDirectory);
         return this.ownConversationChange(view.conversationId, work.id, captured.signal, async (_operation, signal) => {
             signal.throwIfAborted();
             const current = this.ownerChangeSnapshot(captured);
@@ -2921,6 +3265,8 @@ export class Controller {
             const original = this.work(work.id);
             if (original.epoch !== captured.expectedEpoch)
                 throw Error('Original work epoch changed before resume');
+            if (reviewed?.cancellationSourceId !== undefined && reviewed.cancellationSourceId !== this.store.latestOwnerCancellation(original))
+                throw new ManagedReviewChanged(work.id, 'cancellation');
             if (workCleanupUnconfirmed(this.store, original))
                 throw new ControllerError('CLEANUP_UNKNOWN', 'Original work cleanup is unknown',
                     'Reconcile its original runtime/history before resuming', work.id);
@@ -2937,21 +3283,31 @@ export class Controller {
                 this.effects.assertActivated(work.id);
                 return this.changes.plan(operation, true, expectedScopeReplan, expectedCheckReplan, expectedVerificationReplan);
             }
-            if (activation?.state === 'PENDING')
+            if (original.state === 'CANCELLED' && !captured.resumeCancelled)
+                throw Error('Explicit resumeCancelled is required for cancelled work');
+            const pending = activation?.state === 'PENDING';
+            const stopped = original.state === 'CANCELLED' || original.state === 'INTERRUPTED';
+            const admission = pending || stopped ? this.changes.managedReactivation(operation) : 'ready';
+            if (admission !== 'ready') {
+                assertRoute();
+                if (pending || admission === 'held') return this.changes.inspect(work.id);
+                // Only drive may recover the original history while the owner remains cancelled.
+            }
+            else if (pending)
                 this.effects.activateOwnerRoot(work.id,
                     { expectedEpoch: work.epoch, resumeCancelled: captured.resumeCancelled ?? false, validate: assertRoute });
-            else
+            else if (stopped)
                 this.store.tx(() => {
-                    const current = this.work(work.id);
-                    if (current.state === 'CANCELLED' && !captured.resumeCancelled)
-                        throw Error('Explicit resumeCancelled is required for cancelled work');
-                    if (['CANCELLED', 'INTERRUPTED'].includes(current.state))
-                        this.store.run("UPDATE works SET state='ACTIVE',epoch=epoch+1,generation=generation+1 WHERE id=?", work.id);
+                    // Family routing checks a live anchor. Validate the exact
+                    // revival and its authority together or roll both back.
+                    this.store.run("UPDATE works SET state='ACTIVE',epoch=epoch+1,generation=generation+1 WHERE id=?", work.id);
                     assertRoute();
                     this.effects.assertActivated(work.id);
                 });
+            else assertRoute();
             signal.throwIfAborted();
-            return this.changes.drive({ ...operation, ...(captured.maximumSteps !== undefined ? { maximumSteps: captured.maximumSteps } : {}) });
+            return this.changes.drive({ ...operation, ...(captured.maximumSteps !== undefined ? { maximumSteps: captured.maximumSteps } : {}) },
+                directory, assertRoute);
         });
     }
     async settleConversationChanges(conversationIds?: readonly string[]): Promise<void> {
@@ -2960,8 +3316,17 @@ export class Controller {
             operation.abort.abort();
         await Promise.allSettled(held.map(operation => operation.done));
     }
-    async beginChange(options: BeginChangeOptions) {
-        const begun = await this.changes.begin(options);
+    /** Pin only the live directory needed by this action. A frozen base remains usable offline. */
+    changeCaptureDirectory(input: { projectId: string } | { workId: string }, expected?: ProjectSourceIdentity) {
+        this.assertOpen();
+        if ('projectId' in input)
+            return requireProjectDirectory(this.registeredProject(input.projectId).root, expected);
+        const pending = this.store.one(`SELECT w.project FROM works w JOIN change_state c ON c.work=w.id
+            WHERE w.id=? AND c.base IS NULL`, input.workId);
+        return pending ? requireProjectDirectory(this.registeredProject(pending.project).root, expected) : undefined;
+    }
+    async beginChange(options: BeginChangeOptions, reviewed?: ProjectDirectory) {
+        const begun = await this.changes.begin(options, undefined, reviewed);
         if (options.signal?.aborted || this.work(begun.workId).state !== 'ACTIVE')
             return this.changes.inspect(begun.workId);
         try {
@@ -3009,7 +3374,7 @@ export class Controller {
         if (Object.keys(options).some(key => !['projectId', 'limit', 'before'].includes(key)))
             throw Error('Unknown change-list option');
         const limit = options.limit ?? 50;
-        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+        if (!isPageSize(limit))
             throw Error('Change-list limit must be between 1 and 100');
         const where: string[] = [], values: (string | number)[] = [];
         if (options.projectId !== undefined) {
@@ -3043,6 +3408,7 @@ export class Controller {
         before?: string;
     } = {}) { this.assertOpen(); return listLocalChecks(this.store, projectId, options); }
     inspectLocalCheck(workId: string) { this.assertOpen(); return inspectLocalCheck(this.store, workId, id => this.active.has(id)); }
+    inspectLocalCheckOutput(workId: string) { return localCheckOutput(this.store, this.inspectLocalCheck(workId)); }
     startOwnerLocalCheck(options: LocalCheckOptions, assertCurrent: () => unknown) {
         if (options.continuationCheckpoint !== undefined)
             throw Error('Use explicit original-check continuation, not a new-check checkpoint');
@@ -3082,7 +3448,7 @@ export class Controller {
     } = {}) {
         this.assertOpen();
         const limit = options.limit ?? 50;
-        if (Object.keys(options).some(k => !['projectId', 'limit', 'before'].includes(k)) || !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+        if (Object.keys(options).some(k => !['projectId', 'limit', 'before'].includes(k)) || !isPageSize(limit))
             throw Error('Work list requires a bounded limit 1..100');
         const { projectId } = options;
         const where: string[] = [], values: (string | number)[] = [];
@@ -3118,6 +3484,10 @@ export class Controller {
         const heldDirectionCount = allowance.governed ? this.inspectChangeResumeDirections(workId).count : 0;
         return {
             ...allowance, ...row, ...guidance, heldDirectionCount,
+            ...(allowance.governed && needsChangeSourceReview(this.store, workId) ? {
+                predecessorRecovery: true,
+                nextAction: 'Review the original conversation link in /work ' + workId + ' before resuming this change.'
+            } : {}),
             obligations: this.store.one('SELECT COUNT(*) AS n FROM obligations WHERE work=?', workId).n,
             findings: this.store.one('SELECT COUNT(*) AS n FROM finding_occurrences WHERE work=?', workId).n
         };
@@ -3239,6 +3609,31 @@ export class Controller {
         };
     }
     inspectWorkAllowance(workId: string) { this.assertOpen(); return workAllowance(this.store, workId); }
+    inspectChangeSourceRecovery(workId: string) {
+        this.assertOpen();
+        return changeSourceRecovery(this.store, workId, id => this.integrationGrantBusy(id));
+    }
+    recoverChangeSource(input: Parameters<typeof recoverChangeSource>[2], validate: () => unknown) {
+        const decision = { ...input };
+        const task = recoverChangeSource(this.store, this.state, decision, () => {
+            const context = this.inspectChangeSourceRecovery(decision.workId);
+            if (context.eligible) {
+                const cid = context.review.conversationId;
+                this.assertTarget(cid);
+                if (this.hasActiveConversationProducer(cid)) throw Error('Settle the original producer before restoring the change source');
+            }
+            return context;
+        }, () => {
+            this.assertOpen();
+            this.assertNoApplicationMutation();
+            this.contextAbort.signal.throwIfAborted();
+            if (validate() !== undefined) throw Error('Synchronous owner validation required');
+            this.assertOpen();
+            this.assertNoApplicationMutation();
+            this.contextAbort.signal.throwIfAborted();
+        });
+        return this.trackContextInput(task);
+    }
     inspectOrdinaryWorkRecovery(workId: string) { this.assertOpen(); return ordinaryWorkRecovery(this.store, workId, id => this.integrationGrantBusy(id)); }
     inspectContextWorkRecovery(workId: string) { this.assertOpen(); return contextWorkRecovery(this.store, workId, id => this.integrationGrantBusy(id)); }
     recoverContextWorkAdmission(input: {
@@ -3251,8 +3646,8 @@ export class Controller {
         const task = (async () => {
             this.assertOpen();
             this.assertNoApplicationMutation();
-            if (typeof captured.reason !== 'string' || !captured.reason.trim() || Buffer.byteLength(captured.reason) > 4096)
-                throw Error('A bounded owner context recovery reason of1..4096 bytes is required');
+            if (!isOwnerRecoveryReason(captured.reason))
+                throw Error('Enter a nonblank owner context recovery reason of at most 4,096 bytes');
             const check = () => {
                 this.assertOpen();
                 this.assertNoApplicationMutation();
@@ -3345,8 +3740,8 @@ export class Controller {
         this.assertOpen();
         this.assertNoApplicationMutation();
         const captured = { ...input };
-        if (typeof captured.reason !== 'string' || !captured.reason.trim() || Buffer.byteLength(captured.reason) > 4096)
-            throw Error('A bounded owner recovery reason of1..4096 bytes is required');
+        if (!isOwnerRecoveryReason(captured.reason))
+            throw Error('Enter a nonblank owner recovery reason of at most 4,096 bytes');
         const check = () => {
             this.assertOpen();
             if (validate() !== undefined)
@@ -3445,17 +3840,20 @@ export class Controller {
         }
     }
     goalRecoveryWorkIds(goalId: string) { this.assertOpen(); return this.goals.recoveryWorks(goalId); }
-    goalPendingSourceWork(goalId: string): string | undefined {
+    inspectGoalWorkRecovery(goalId: string, includePending = true) {
         const linked = this.goalRecoveryWorkIds(goalId);
-        let pending: string | undefined;
-        for (const work of linked) {
-            if (!this.store.one('SELECT work FROM change_state WHERE work=?', work) || !this.changes.hasPendingSourceInput(work))
-                continue;
-            if (pending !== undefined)
-                return;
-            pending = work;
+        try {
+            const pending = includePending ? linked.filter(work =>
+                this.store.one('SELECT work FROM change_state WHERE work=?', work) && this.changes.hasPendingSourceInput(work)) : [];
+            return { linked, pending };
+        } catch (error) {
+            // Keep the registry accessible, but never infer a sole match from partial evidence.
+            return { linked, pending: undefined, failure: String(error) };
         }
-        return pending;
+    }
+    goalPendingSourceWork(goalId: string): string | undefined {
+        const { pending } = this.inspectGoalWorkRecovery(goalId);
+        return pending?.length === 1 ? pending[0] : undefined;
     }
     hasLiveChangeOperation(workId: string): boolean {
         this.assertOpen();
@@ -3508,6 +3906,29 @@ export class Controller {
         const held = this.interactions.impacts(workId, true).filter(input => input.data.effectHold);
         return { count: held.length, fingerprint: hash(held) };
     }
+    /** Human inspection only. Keep submitted text out of shared result and resume projections. */
+    inspectPendingOwnerInstructions(workId: string, conversationId: string) {
+        this.assertOpen();
+        // A normal conversation inspection can initialize missing state. Require the recorded owner as it stands.
+        const owner = this.store.one(`SELECT c.project FROM conversations c JOIN conversation_state s ON s.conversation=c.id
+            JOIN conversation_views v ON v.conversation=c.id JOIN conversation_relations r ON r.child=c.id
+            WHERE c.id=? AND s.archived=0 AND CASE WHEN json_valid(s.data) THEN
+                json_extract(s.data,'$.role') IS NULL AND coalesce(json_extract(s.data,'$.lifecycle.deleted'),0)=0 END`, conversationId);
+        if (!owner?.project || !this.isDirectChangeOwner(workId, conversationId, owner.project))
+            return;
+        const held = this.interactions.impacts(workId, true).filter(input => input.data.effectHold);
+        const entries = [];
+        for (const input of held) {
+            if (input.conversation !== conversationId || input.sourceOrigin !== 'owner-conversation-input') continue;
+            try {
+                const entry = ownerInstruction(this.store, owner.project, input);
+                if (entry) entries.push(entry);
+            } catch {
+                // An unverifiable submission still holds delivery. Never substitute the parsed or queued text.
+            }
+        }
+        return { entries, omitted: held.length - entries.length };
+    }
     inspectChange(workId: string) {
         return this.changes.inspect(workId);
     }
@@ -3539,7 +3960,7 @@ export class Controller {
     inspectRetainedChangeFile(input: import('./retained-change-file.js').RetainedChangeFileRequest) {
         this.assertOpen();
         const request = structuredClone(input);
-        const signal = AbortSignal.any([this.contextAbort.signal, AbortSignal.timeout(5000)]);
+        const signal = AbortSignal.any([this.contextAbort.signal, AbortSignal.timeout(operationalDefaults.artifactTimeoutMs)]);
         return this.trackContextInput(import('./retained-change-file.js').then(({ readRetainedChangeFile }) =>
             readRetainedChangeFile(this.store, this.options.installationHome, request, signal)));
     }
@@ -3567,11 +3988,35 @@ export class Controller {
         guard();
         const task = prepareReviewedFolderCopy({
             capture: () => this.changes.captureSourceSaveInput(workId), guardInput: value => this.changes.sourceSaveInputGuard(value), guard,
-            assertDestination: destination => {
-                if (inside(destination, this.options.installationHome) || destinationWithin(this.options.installationHome, destination) ||
-                    this.listProjects().some(project => inside(destination, project.sourceRoot) || destinationWithin(project.sourceRoot, destination)))
-                    throw new FolderCopyRefused('destination', 'Copy destination must be separate from application storage and registered projects');
-                this.assertStartupRootDisjoint(destination);
+            prepareDestination: async destination => {
+                const { savedStartupPaths } = await import('../app/startup.js');
+                guard();
+                const saved = savedStartupPaths(this.options.installationHome);
+                const assertReceivers = localReceiverGuard(this.store, destination);
+                let paths: { revision: string | undefined; projects: string[]; retained: string[] } | undefined;
+                const assertCurrent = () => {
+                    saved.assertCurrent();
+                    // Reuse recorded names only. Active authority and the physical paths can move without a database write.
+                    const revision = this.store.committedRevision();
+                    if (!paths || !revision || paths.revision !== revision)
+                        paths = { revision, projects: this.listProjects().map(project => project.sourceRoot), retained: this.retainedRuntimePaths() };
+                    let overlapsProject: boolean;
+                    try { overlapsProject = paths.projects.some(root => conflictsWithRegistration(destination, root)); }
+                    catch (cause) {
+                        throw new FolderCopyRefused('destination', 'Cannot verify separation from registered projects', { cause });
+                    }
+                    if (inside(destination, this.options.installationHome) || destinationWithin(this.options.installationHome, destination) || overlapsProject)
+                        throw new FolderCopyRefused('destination', 'Copy destination must be separate from application storage and registered projects');
+                    try { assertReceivers(); }
+                    catch (cause) {
+                        throw new FolderCopyRefused('destination', 'Copy destination must be separate from registered local Git receivers', { cause });
+                    }
+                    try { this.assertStartupRootDisjoint(destination, this.modelResource, saved.paths, paths.retained); }
+                    catch (cause) {
+                        throw new FolderCopyRefused('destination', 'Cannot verify separation from startup paths', { cause });
+                    }
+                };
+                return { assertCurrent, revalidate: () => saved.assertCurrent(true) };
             },
             retain: receipt => this.store.tx(() => {
                 const records = this.readReviewedFolderCopies(workId), previous = records.findIndex(record => record.id === receipt.id);
@@ -3583,6 +4028,7 @@ export class Controller {
             }),
         }, destination, signal).then(prepared => ({
             review: prepared.review, assertCurrent: prepared.assertCurrent,
+            get admitted() { return prepared.admitted; },
             copy: (copySignal: AbortSignal, validate: () => void) => {
                 guard();
                 return this.trackContextInput(prepared.copy(AbortSignal.any([signal, copySignal]), validate));
@@ -3590,14 +4036,15 @@ export class Controller {
         }));
         return this.trackContextInput(task);
     }
-    driveChange(options: DriveChangeOptions) {
+    driveChange(options: DriveChangeOptions, reviewed?: ProjectDirectory) {
         this.assertManagedDispatch(options.workId);
         this.assertWorkTarget(options.workId);
-        return this.changes.drive(options);
+        const directory = reviewed && this.changeCaptureDirectory({ workId: options.workId }, reviewed);
+        return this.changes.drive(options, directory);
     }
     inspectChangeCriteriaRefresh(workId: string) {
         this.assertOpen();
-        this.assertWorkTarget(workId);
+        this.assertWorkLifecycle(workId);
         return this.changes.inspectCriteriaRefresh(workId);
     }
     refreshChangeCriteria(options: {
@@ -3662,7 +4109,17 @@ export class Controller {
         });
     }
     inspectProjectProtection(projectId: string) { return this.protection.inspect(projectId); }
-    setProjectProtection(input: import('./protection-types.js').SetProjectProtection) { return this.protection.set(input); }
+    setProjectProtection(input: import('./protection-types.js').SetProjectProtection, signal?: AbortSignal) { return this.protection.set(input, signal); }
+    private async prepareProjectRoot(root: string) {
+        const { prepareRegistrationGuard } = await import('../app/startup.js');
+        const saved = await prepareRegistrationGuard(this.options.installationHome, this.listProjects().map(project => project.sourceRoot), root);
+        const assertReceivers = localReceiverGuard(this.store, root);
+        return () => {
+            saved();
+            this.assertStartupRootDisjoint(root);
+            assertReceivers();
+        };
+    }
     /** Explicit empty-folder creation. Registration and conversation attachment remain distinct outcomes. */
     createProject(options: { id: string; sourceRoot: string; captureProfile?: CaptureProfile }, validateSource?: () => void): Promise<Project> {
         if (typeof options.id !== 'string') throw Error('Project creation requires a literal string identifier');
@@ -3696,10 +4153,11 @@ export class Controller {
             if (inside(sourceRoot, this.options.installationHome) || inside(this.options.installationHome, sourceRoot))
                 throw new ControllerError('PROJECT_ROOT', 'Project and private installation roots must be disjoint',
                     'Choose a destination outside application storage');
-            this.assertStartupRootDisjoint(sourceRoot);
+            const assertRoot = await this.prepareProjectRoot(sourceRoot);
+            assertParent();
             if (this.listProjects().some(project => project.id === projectId))
                 throw new ControllerError('PROJECT_REBIND', 'Project ID already exists', 'Choose a different project name or select its existing registration');
-            assertParent();
+            assertRoot();
             await fs.mkdir(sourceRoot, { mode: 0o700 }); // Exclusive absent leaf; never adopt or populate an existing path.
             try {
                 assertParent();
@@ -3726,7 +4184,7 @@ export class Controller {
     }, validateSource?: () => void): Promise<Project> {
         const assertRegistrationOpen = () => {
             this.assertOpen();
-            this.assertExecutionAdmission();
+            this.assertNoApplicationMutation();
             if (this.interactionQuiesced)
                 throw Error('Interaction host admission quiesced; project registration cancelled');
         };
@@ -3734,14 +4192,18 @@ export class Controller {
         const { id: projectId, sourceRoot, captureProfile = this.options.captureProfile ?? {} } = options;
         id(projectId);
         const profile = validateCaptureProfile(captureProfile);
-        const root = await fs.realpath(sourceRoot);
-        if (!(await fs.stat(root)).isDirectory() || inside(root, this.options.installationHome) || inside(this.options.installationHome, root))
+        const root = await fs.realpath(sourceRoot), original = await fs.stat(root);
+        if (!original.isDirectory() || inside(root, this.options.installationHome) || inside(this.options.installationHome, root))
             throw new ControllerError('PROJECT_ROOT', 'Project and private installation roots must be disjoint',
                 'Select an explicit source directory outside controller state');
+        const assertRoot = await this.prepareProjectRoot(root);
         if (validateSource?.() !== undefined)
             throw Error('Synchronous project registration source check required');
         assertRegistrationOpen();
-        this.assertStartupRootDisjoint(root);
+        const current = lstatSync(root);
+        if (!current.isDirectory() || current.dev !== original.dev || current.ino !== original.ino || realpathSync.native(sourceRoot) !== root)
+            throw Error('Project folder changed during registration; review the source directory again');
+        assertRoot();
         const old = this.store.one('SELECT * FROM projects WHERE id=?', projectId);
         if (old && old.root !== root)
             throw new ControllerError('PROJECT_REBIND', 'Project ID already names another root', 'Register a different explicit project ID');
@@ -3752,23 +4214,30 @@ export class Controller {
         this.assertOpen();
         return this.store.all('SELECT * FROM projects ORDER BY id').map(row => ({ id: row.id, sourceRoot: row.root, captureProfile: JSON.parse(row.profile) }));
     }
-    inspectWork(workId: string): WorkView {
-        this.assertOpen();
-        const w = this.work(workId),
+    private workSummary(w: ReturnType<Controller['work']>): Omit<WorkView, 'runs'> {
+        const workId = w.id,
             source = this.store.one('SELECT * FROM sources WHERE id=?', w.source),
             requirement = this.store.one('SELECT * FROM requirements WHERE work=? ORDER BY version DESC LIMIT 1', workId);
         return {
             workId: w.id, projectId: w.project, state: w.state, epoch: w.epoch, lineageRoot: w.lineage,
+            ...(w.state === 'CANCELLED' ? { cancellationSourceId: this.store.latestOwnerCancellation(w) } : {}),
             source: { ...source, origin: JSON.parse(source.origin) }, interpretation: JSON.parse(requirement.interpretation),
             allowance: this.store.one('SELECT lim AS "limit",consumed,reserved FROM budgets WHERE lineage=? AND kind=?', w.lineage, 'execution'),
             obligations: this.store.all('SELECT data FROM obligations WHERE work=?', workId).map(r => JSON.parse(r.data)),
+            currentResult: w.current_result ? JSON.parse(this.store.one('SELECT data FROM results WHERE id=?', w.current_result).data) : null
+        };
+    }
+    inspectWork(workId: string): WorkView {
+        this.assertOpen();
+        return {
+            ...this.workSummary(this.work(workId)),
             runs: this.store.all('SELECT * FROM runs WHERE work=?', workId).map(r => {
                 const capacityHold = r.phase === 'CAPACITY_HELD' ? this.store.all(`SELECT id,state,json_extract(data,'$.queueHold') AS reason
                 FROM capacity_leases WHERE run=? AND state IN ('QUEUE_HELD','QUARANTINED')`, r.id) : undefined;
                 let data;
                 try { data = JSON.parse(r.data); } catch { data = r.data; }
                 return { ...r, data, ...(capacityHold ? { capacityHold } : {}) };
-            }), currentResult: w.current_result ? JSON.parse(this.store.one('SELECT data FROM results WHERE id=?', w.current_result).data) : null
+            })
         };
     }
     private readLocalCheckEvidence(projectId: string, workId: string, resultId?: string): import('./local-evidence.js').LocalEvidenceSource {
@@ -3785,7 +4254,7 @@ export class Controller {
             : null;
         const pending = !capacity || capacity.state !== 'RELEASED' || workFamilyUnsettled(this.store, w.lineage, id => this.active.has(id));
         return {
-            project, work: this.inspectWork(workId), workGeneration: w.generation, pending,
+            project, work: this.workSummary(w), workGeneration: w.generation, pending,
             capacityReleased: !!capacity && capacity.state === 'RELEASED',
             resultRow: resultRow ? { ...resultRow, data: JSON.parse(resultRow.data) } : null, run: run ? { ...run, data } : null,
             observations: run
@@ -3800,16 +4269,20 @@ export class Controller {
         signal?: AbortSignal;
     }) {
         this.assertOpen();
-        const { projectId, workId, gitBinary } = options,
-            signal = AbortSignal.any([this.contextAbort.signal, AbortSignal.timeout(30000), ...(options.signal ? [options.signal] : [])]);
+        const { projectId, workId, gitBinary } = options;
         const read = () => this.readLocalCheckEvidence(projectId, workId);
         const task = (async () => {
             try {
+                const signal = this.localObservationSignal(options.signal, projectId);
                 const { inspectLocalEvidence } = await import('./local-evidence.js');
-                return await inspectLocalEvidence({
+                const { evidence } = await inspectLocalEvidence({
                     read, installationHome: this.options.installationHome,
                     projectRoots: this.listProjects().map(p => p.sourceRoot), gitBinary, signal
                 });
+                // Removal of the private capture is asynchronous and can itself
+                // fail. Only a successful cleanup may settle as cancellation.
+                signal.throwIfAborted();
+                return evidence;
             }
             catch (error) {
                 if (error instanceof ControllerError)
@@ -3826,19 +4299,20 @@ export class Controller {
         workId: string;
         gitBinary: string;
         messageFile: string;
+        reviewedMessageSha256?: string;
         signal?: AbortSignal;
     }, assertCurrent?: () => void) {
-        const { projectId, workId, gitBinary, messageFile } = options;
+        const { projectId, workId, gitBinary, messageFile, reviewedMessageSha256 } = options;
         return this.localCommitObservation(options.signal, async (signal) => {
             const { createLocalCandidate } = await import('./local-candidate.js');
             return createLocalCandidate({
-                controller: this, projectId, workId, gitBinary, messageFile, signal,
+                controller: this, projectId, workId, gitBinary, messageFile, reviewedMessageSha256, signal,
                 ...assertCurrent ? { assertCurrent } : {}, read: () => {
                     assertCurrent?.();
                     return this.readLocalCheckEvidence(projectId, workId);
                 }
             });
-        });
+        }, projectId);
     }
     auditLocalCommit(options: {
         projectId: string;
@@ -3876,12 +4350,19 @@ export class Controller {
             return result;
         });
     }
-    private localCommitObservation<T>(caller: AbortSignal | undefined, operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    private localObservationSignal(caller: AbortSignal | undefined, captureProject?: string) {
+        // Reserve a pass for capture and a second for hashing the retained bytes.
+        // Metadata work includes repeated full Git observations, each command still bounded.
+        const row = captureProject === undefined ? undefined : this.store.one('SELECT profile FROM projects WHERE id=?', captureProject);
+        const pass = row ? validateCaptureProfile(JSON.parse(row.profile)).timeoutMs : 0;
+        const timeout = AbortSignal.timeout(Math.min(maximumTimerMs, 2 * pass + defaultTransferTimeoutMs));
+        return AbortSignal.any([this.contextAbort.signal, timeout, ...(caller ? [caller] : [])]);
+    }
+    private localCommitObservation<T>(caller: AbortSignal | undefined, operation: (signal: AbortSignal) => Promise<T>, captureProject?: string): Promise<T> {
         this.assertOpen();
-        const signal = AbortSignal.any([this.contextAbort.signal, AbortSignal.timeout(30000), ...(caller ? [caller] : [])]);
         const task = (async () => {
             try {
-                return await operation(signal);
+                return await operation(this.localObservationSignal(caller, captureProject));
             }
             catch (error) {
                 if (error instanceof ControllerError)
@@ -3892,12 +4373,20 @@ export class Controller {
         })();
         return this.trackContextInput(task);
     }
+    private registeredProject(projectId: string) {
+        const project = this.store.one('SELECT * FROM projects WHERE id=?', projectId);
+        if (!project)
+            throw new ControllerError('MISSING_PROJECT', 'Explicit project is not registered', 'Register the project ID first');
+        return project;
+    }
     private admit(projectId: string, kind: string, raw: string, checkpoint?: string, cwd: 'work' | 'scratch' = 'work',
         invocation?: Record<string, unknown>, modelBaseline?: WorkModelBaseline, investigation?: {
             assertCurrent(): void;
+            directory: ProjectSourceIdentity;
             mode: Record<string, unknown>;
             identity: ReturnType<typeof modelConfigurationIdentity>;
-        }, initialize?: (workId: string) => void, admissionGuard?: () => void) {
+        }, managed?: { limits: InitialWorkLimits; initialize(workId: string): void },
+        local?: { assertCurrent(): void; directory: ProjectSourceIdentity }) {
         const applicationModelBaseline = modelBaseline === undefined ? undefined : captureWorkModelBaseline(modelBaseline);
         this.assertOpen();
         this.assertExecutionAdmission();
@@ -3926,16 +4415,15 @@ export class Controller {
             if (parent.state === 'CANCELLED' || parent.epoch !== this.store.one('SELECT epoch FROM runs WHERE id=?', actor.runId)?.epoch)
                 throw new Error('Original assignment authority cancelled');
         }
-        const project = this.store.one('SELECT * FROM projects WHERE id=?', projectId);
-        if (!project)
-            throw new ControllerError('MISSING_PROJECT', 'Explicit project is not registered', 'Register the project ID first');
+        const project = this.registeredProject(projectId);
         validateCaptureProfile(JSON.parse(project.profile));
         if (!this.options.runtimeProfile && kind !== 'governed-change')
             throw new ControllerError('MISSING_RUNTIME', 'Execution requires an explicit runtime profile',
                 'Supply absolute Docker client, context and immutable image');
         return this.store.tx(() => {
-            admissionGuard?.();
-            investigation?.assertCurrent();
+            const request = local ?? investigation;
+            request?.assertCurrent();
+            const directory = request && requireProjectDirectory(project.root, request.directory);
             if (ownerEntry) {
                 const cid = String(invocation!.conversationId),
                     view = this.interactions.inspect(cid),
@@ -4018,7 +4506,7 @@ export class Controller {
                     JSON.stringify(invocation ?? { kind: 'owner-host-invocation', uid: process.getuid?.(), pid: process.pid, event: randomUUID() }),
                     raw);
                 const context = ownerEntry ? admitOwnerChange(this.store, String(invocation!.conversationId), workId, {
-                    projectIds: [...(this.options.interactionDelegation?.projectIds ?? [projectId])],
+                    projectIds: [...assignmentProjects(projectId, this.options.interactionDelegation?.projectIds)],
                     maxAssignments: this.options.interactionDelegation?.maxAssignments ?? 8, rootWorkId: workId,
                 }) : undefined;
                 const metadata = context?.metadata ?? (kind === 'governed-change' && typeof invocation?.conversationId === 'string'
@@ -4038,8 +4526,7 @@ export class Controller {
                 if (invocation?.assignmentId)
                     this.store.run('UPDATE conversation_assignments SET work=?,state=? WHERE id=?', w.id, 'RUNNING', String(invocation.assignmentId));
                 if (context?.initializeBudgets !== false)
-                    for (const budgetKind of ['execution', 'resolution'])
-                        this.store.run('INSERT INTO budgets VALUES(?,?,?,0,0)', w.lineage, budgetKind, initialWorkAllowance);
+                    initializeWorkAllowances(this.store, w.lineage, managed?.limits);
                 if (ownerEntry) {
                     const cid = String(invocation!.conversationId);
                     this.store.run('UPDATE conversation_state SET work=? WHERE conversation=?', w.id, cid);
@@ -4065,8 +4552,8 @@ export class Controller {
                 createdAt: Date.now(), controllerPid: process.pid,
                 ...(investigation ? { modelMode: investigation.mode, modelIdentity: investigation.identity } : {})
             }));
-            initialize?.(w.id);
-            return { w, runId, staging, project, conversation, previousHistory, previousSessionId, runtimeProfile };
+            managed?.initialize(w.id);
+            return { w, runId, staging, project, directory, conversation, previousHistory, previousSessionId, runtimeProfile };
         });
     }
     private valid(runId: string) {
@@ -4104,18 +4591,37 @@ export class Controller {
     }
     runLocalCheck(options: LocalCheckOptions): Promise<ObservationResult> { return this.runLocalCheckGuarded(options); }
     private async runLocalCheckGuarded(options: LocalCheckOptions, admissionGuard?: () => void): Promise<ObservationResult> {
+        this.assertOpen();
+        this.assertExecutionAdmission();
         if (['model', 'applicationModel', 'applicationModelBaseline', 'sessionPreferences'].some(key => Object.hasOwn(options, key)))
             throw Error('APPLICATION_MODEL_UNAVAILABLE: local command observation has no model operand');
         options = { ...options };
-        admissionGuard?.();
-        if (options.continuationCheckpoint) {
-            this.assertOpen();
-            this.continuationWork(options.continuationCheckpoint, options.projectId, 'command-observation');
-            await this.validatePredecessor(options.continuationCheckpoint);
+        const checkpoint = options.continuationCheckpoint;
+        const original = checkpoint ? this.continuationWork(checkpoint, options.projectId, 'command-observation') : undefined;
+        if (options.cwd === undefined) {
+            try {
+                options.cwd = original ? retainedCheckDirectory(this.store, original) : 'work';
+            } catch {
+                throw new ControllerError('LOCAL_CHECK_UNAVAILABLE', 'Cannot verify the original local check directory',
+                    'Inspect the work and its latest attempt before selecting a directory explicitly.', checkpoint);
+            }
         }
-        admissionGuard?.();
-        const admission = this.admit(options.projectId, 'command-observation', options.command, options.continuationCheckpoint,
-            options.cwd ?? 'work', undefined, undefined, undefined, undefined, admissionGuard);
+        if (options.cwd !== 'work' && options.cwd !== 'scratch')
+            throw new ControllerError('LOCAL_CHECK_UNAVAILABLE', 'Invalid local check directory', 'Select work or scratch.', checkpoint);
+        const assertOriginal = original && this.recoveryGuard(original);
+        // Even a settled predecessor yields before admission. A newer cancellation
+        // must not become permission for this request to revive the work.
+        const assertCurrent = () => {
+            admissionGuard?.();
+            options.signal?.throwIfAborted();
+            assertOriginal?.();
+        };
+        assertCurrent();
+        const directory = requireProjectDirectory(this.registeredProject(options.projectId).root);
+        if (checkpoint) await this.validatePredecessor(checkpoint);
+        assertCurrent();
+        const admission = this.admit(options.projectId, 'command-observation', options.command, checkpoint,
+            options.cwd, undefined, undefined, undefined, undefined, { assertCurrent, directory });
         try {
             return await this.perform(admission, options);
         }
@@ -4162,7 +4668,9 @@ export class Controller {
             fail('baseline resolver is not installed');
         const projectToken = () => JSON.stringify([this.store.one('SELECT * FROM projects WHERE id=?', projectId),
         projectProtection(this.store, projectId), this.options.runtimeProfile]);
-        const projectBefore = projectToken(), workBefore = originalWork ? JSON.stringify(originalWork) : undefined;
+        const workToken = (work: typeof originalWork) => JSON.stringify([work, this.store.latestOwnerCancellation(work)]);
+        const projectBefore = projectToken(), workBefore = originalWork ? workToken(originalWork) : undefined;
+        const directory = requireProjectDirectory(this.registeredProject(projectId).root);
         // Recovery may annotate old runs; the actual work and owner intent must remain unchanged.
         const assertIntent = () => {
             this.assertOpen();
@@ -4170,9 +4678,10 @@ export class Controller {
             signal.throwIfAborted();
             if (projectToken() !== projectBefore)
                 fail('project or runtime changed during investigation preparation');
+            requireProjectDirectory(directory.root, directory);
             if (checkpoint) {
                 this.assertWorkTarget(checkpoint);
-                if (JSON.stringify(this.work(checkpoint)) !== workBefore)
+                if (workToken(this.work(checkpoint)) !== workBefore)
                     fail('retained investigation changed during preparation');
             }
         };
@@ -4212,7 +4721,7 @@ export class Controller {
             };
             const admission = this.admit(projectId, 'investigation', message, checkpoint, 'work', undefined, hasNew ? baseline : undefined,
                 {
-                    assertCurrent, mode: baseline
+                    assertCurrent, directory, mode: baseline
                         ? { kind: 'application', version: 1, baselineRevision: baseline.revision }
                         : { kind: 'explicit' },
                     identity: modelConfigurationIdentity(model!)
@@ -4232,7 +4741,8 @@ export class Controller {
         return operation;
     }
     private async executeAttempt(a: ReturnType<Controller['admit']>, options: LocalCheckOptions | InvestigationExecutionOptions, handle: Active): Promise<ObservationResult> {
-        const { w, runId, staging, project } = a;
+        const { w, runId, staging, project, directory } = a;
+        const checkDirectory = () => { if (directory) requireProjectDirectory(project.root, directory); };
         const externalAbort = () => {
             void this.cancelWork({ workId: w.id }).catch(() => {
             });
@@ -4256,12 +4766,15 @@ export class Controller {
             lease = await this.capacity.acquire({ workId: w.id, runId, epoch: w.epoch, kind: 'local-check', signal: handle.abort.signal });
             this.entry(runId);
             await privateDirectory(staging);
+            checkDirectory();
             this.patchRun(runId, 'CAPTURING', { workerId: runId });
-            const job = capture(project.root, staging, JSON.parse(project.profile), handle.abort.signal);
+            const job = capture(project.root, staging, JSON.parse(project.profile), handle.abort.signal, directory);
             handle.workerStop = job.stop;
-            manifest = await job.result;
+            const captured = await job.result;
             delete handle.workerStop;
             this.entry(runId);
+            checkDirectory();
+            manifest = captured;
             this.patchRun(runId, 'CAPTURED', { manifest, attainedCapture: true, captureCompletedAt: Date.now() });
             result.captureRef = manifest.digest;
             const runtime = a.runtimeProfile!, protectedPaths = await scopeProtection(this.store, runId, staging);
@@ -4271,12 +4784,14 @@ export class Controller {
             },
                 () => {
                     this.entry(runId);
+                    checkDirectory();
                     this.patchRun(runId, 'RUNTIME_CREATING', {});
                     runtimeAttempted = true;
                 });
             handle.scope = scope;
             this.patchRun(runId, 'RUNNING', { containerId: scope.containerId });
             this.entry(runId);
+            checkDirectory();
             if ('command' in options) {
                 const began = performance.now();
                 const observed = await scope.execute(options.command, { cwd: options.cwd === 'scratch' ? '/scratch' : '/work', signal: handle.abort.signal });
@@ -4306,7 +4821,7 @@ export class Controller {
         catch (error) {
             result.stderr = String(error);
             result.status = handle.abort.signal.aborted ? 'cancelled' : 'unavailable';
-            if (String(error).includes('UNKNOWN_CAPTURE'))
+            if (error instanceof CaptureTerminationUnconfirmed)
                 cleanup = 'quarantined-capture';
         }
         finally {
@@ -4434,16 +4949,49 @@ export class Controller {
             ...(options.explicitOwnerRequest ? { explicitOwnerWork: true as const } : {})
         });
     }
-    inspectQueuedAssignmentCancellation(input: QueuedAssignmentCancellationInput) {
-        this.assertOpen();
-        const view = inspectQueuedAssignmentCancellation(this.store, input), target = view.targetConversationId;
+    private assertQueuedTaskIdle(target: string) {
         if ([...this.assignmentPreparations].some(preparation => preparation.conversationId === target) || this.managedOperations.has(target) ||
             this.lifecycleBusy.has(target) || this.ordinaryCore?.isBusy(target) ||
             this.interactions.getHandle(target) || [...this.contextInputs.values()].includes(target))
             throw Error('Queued assignment preparation or execution is active; wait for original settlement');
+    }
+    inspectQueuedAssignmentCancellation(input: QueuedAssignmentInput) {
+        this.assertOpen();
+        const view = inspectQueuedAssignmentCancellation(this.store, input);
+        this.assertQueuedTaskIdle(view.targetConversationId);
         return view;
     }
-    cancelQueuedAssignment(input: QueuedAssignmentCancellationInput & {
+    inspectQueuedInvestigationStart(input: QueuedAssignmentInput) {
+        this.assertOpen();
+        this.assertQueuedTaskIdle(input.conversationId);
+        return queuedInvestigationStart(this.store, input, this.options.runtimeProfile);
+    }
+    startQueuedInvestigation(input: QueuedAssignmentInput & {
+        expectedFingerprint: string;
+        model?: import('../pi/session.js').PiModelSelection;
+        signal?: AbortSignal;
+    }) {
+        const { conversationId, expectedGeneration, assignmentId, expectedFingerprint, model, signal } = input;
+        const original = { conversationId, expectedGeneration, assignmentId };
+        this.assertOpen();
+        this.assertQueuedTaskIdle(conversationId);
+        // Final admission owns the busy marker. Check the durable review again inside its transaction.
+        const current = () => {
+            const start = queuedInvestigationStart(this.store, original, this.options.runtimeProfile);
+            if (start.fingerprint !== expectedFingerprint)
+                throw Error('Original investigation changed before admission. Review the queued task again.');
+            return start;
+        };
+        const { review, choice } = current();
+        const request = { conversationId, initialInputId: review.inputId, ...(signal ? { signal } : {}) };
+        if (choice.kind === 'managed') {
+            if (model) throw Error('Use the original investigation model');
+            return this.admitConversation({ ...request, applicationConversation: { version: 1, choiceRevision: choice.revision } }, 'direct', current);
+        }
+        if (!model || !matchesExternalModel(choice, model)) throw Error('Use the original investigation model');
+        return this.admitConversation({ ...request, model }, 'direct', current);
+    }
+    cancelQueuedAssignment(input: QueuedAssignmentInput & {
         expectedFingerprint: string;
         reason: string;
         validate?: () => void;
@@ -4508,13 +5056,21 @@ export class Controller {
             }
             const aliases = inspectEffectAssignmentObligations(this.store, works);
             for (const alias of aliases) assignments.add(alias.assignmentId);
-            for (const work of works)
-                for (const alias of this.store.all(`SELECT id,source_conversation FROM conversation_assignments WHERE work=? AND
-                    state IN ('UNAVAILABLE','COMPLETE') AND CASE WHEN json_valid(data) THEN json_extract(data,'$.operation')='effect-merge' END`, work)) {
-                    const coordinator = withdrawUndispatchedMergeDiagnostic(this.store, alias.source_conversation, alias.id);
-                    const producer = coordinator && this.active.get(coordinator);
-                    if (producer && producer.ordinaryProducer) withdrawnDiagnosticRuns.add(producer);
-                }
+            // A reentry can have a different waiting coordinator. Find it
+            // before cancellation closes the original dependency records.
+            for (const link of this.store.all(`WITH affected AS (
+                SELECT id,source_conversation,target FROM conversation_assignments
+                WHERE state IN ('UNAVAILABLE','COMPLETE') AND
+                    (work IN (SELECT value FROM json_each(?)) OR id IN (SELECT value FROM json_each(?))))
+                SELECT id,source_conversation AS coordinator FROM affected
+                UNION SELECT a.id,d.waiting FROM affected a JOIN conversation_dependencies d
+                ON d.assignment=a.id AND d.target=a.target WHERE d.state IN ('PENDING','RESOLVED')`,
+                JSON.stringify([...works]), JSON.stringify([...assignments]))) {
+                changedCoordinators.add(link.coordinator);
+                const reserved = withdrawUndispatchedWaitDiagnostic(this.store, link.coordinator, link.id);
+                const producer = reserved && this.active.get(reserved);
+                if (producer && producer.ordinaryProducer) withdrawnDiagnosticRuns.add(producer);
+            }
             const source = randomUUID();
             const requested = options.explicitOwnerWork && options.workId ? this.work(options.workId) : null;
             for (const assignmentId of assignments) {
@@ -4551,6 +5107,7 @@ export class Controller {
         });
         for (const run of withdrawnDiagnosticRuns) run.abort.abort();
         for (const coordinator of changedCoordinators) this.interactions.assignmentChanged(coordinator);
+        if (changedCoordinators.size) this.goalCore?.observeDependencies();
         for (const operation of this.managedOperations.values())
             if (operation.workId && works.has(operation.workId))
                 operation.abort.abort();
@@ -4621,7 +5178,7 @@ export class Controller {
                 'Resume with message/model, or run a separate local check', w.id);
         const common = { projectId: w.project, continuationCheckpoint: w.id, ...(options.signal ? { signal: options.signal } : {}) };
         if (data.kind === 'command-observation')
-            return this.runLocalCheck({ ...common, command: options.command ?? data.latestRaw ?? data.raw, cwd: data.cwd ?? 'work' });
+            return this.runLocalCheck({ ...common, command: options.command ?? data.latestRaw ?? data.raw });
         const request = {
             ...(Object.hasOwn(options, 'applicationModel') ? { applicationModel: options.applicationModel } : {}),
             ...(Object.hasOwn(options, 'sessionPreferences') ? { sessionPreferences: options.sessionPreferences } : {}),
@@ -4631,8 +5188,16 @@ export class Controller {
             throw Error('APPLICATION_MODEL_UNAVAILABLE: resume cannot replace its baseline');
         return this.startConversation({ ...common, message: options.message ?? data.latestRaw ?? data.raw, ...request } as ConversationOptions);
     }
+    private recoveryGuard(work: { id: string; source: string; state: string; epoch: number }) {
+        const cancellation = this.store.latestOwnerCancellation(work);
+        return () => {
+            const current = this.work(work.id);
+            if (current.epoch !== work.epoch || this.store.latestOwnerCancellation(current) !== cancellation)
+                throw new ControllerError('EPOCH_CONFLICT', 'Work changed during recovery inspection', 'Inspect current retained work before retry', work.id);
+        };
+    }
     private async validatePredecessor(workId: string) {
-        const w = this.work(workId);
+        const w = this.work(workId), assertOriginal = this.recoveryGuard(w);
         if (this.active.has(workId))
             throw new ControllerError('WORK_BUSY', 'Work is active', 'Wait or cancel', workId);
         if (workCleanupUnconfirmed(this.store, w))
@@ -4705,8 +5270,7 @@ export class Controller {
             }
         }
         this.assertOpen();
-        if (this.work(workId).epoch !== w.epoch)
-            throw new ControllerError('EPOCH_CONFLICT', 'Work changed during recovery inspection', 'Inspect current retained work before retry', workId);
+        assertOriginal();
         this.store.tx(() => {
             for (const apply of recoveries)
                 apply();
@@ -4857,6 +5421,9 @@ export class Controller {
             this.store.tx(() => {
                 const interruptedOwnerDialog = captureInterruptedOrdinaryDialog(this.store, run, data);
                 this.settleBudget(run.id);
+                if (data.kind === 'governed-role' && typeof data.launchId === 'string' && run.phase === 'CREATED' &&
+                    run.reservation === 'reserved' && cleanup === 'not-allocated' && !Object.hasOwn(data, 'cleanup'))
+                    settlePendingRoleInput(this.store, run, data.launchId);
                 this.patchRun(run.id, held ? 'UNKNOWN' : rejectedCreate ? 'SETTLED' : 'INTERRUPTED', {
                     cleanup, recoveredAt: Date.now(), ...(rejectedCreate ? { outcome: 'unavailable' } : {}),
                     ...(interruptedOwnerDialog ? { interruptedOwnerDialog } : {}),
@@ -5033,8 +5600,9 @@ export class Controller {
     }
 }
 export async function openController(options: ControllerOptions, opening: import('./types.js').ControllerOpening = {}): Promise<Controller> {
-    if (Object.keys(opening).some(key => !['managementOnly', 'prepareStartup'].includes(key)) ||
+    if (Object.keys(opening).some(key => !['managementOnly', 'prepareStartup', 'resumeWorkId'].includes(key)) ||
         opening.managementOnly !== undefined && typeof opening.managementOnly !== 'boolean' ||
+        opening.resumeWorkId !== undefined && (typeof opening.resumeWorkId !== 'string' || !opening.resumeWorkId || !opening.prepareStartup) ||
         opening.prepareStartup !== undefined && typeof opening.prepareStartup !== 'function')
         throw Error('Invalid trusted controller opening');
     const maxProviderRequests = options.maxProviderRequests === undefined ? undefined : configuredProviderRequestLimit(options.maxProviderRequests);
@@ -5087,8 +5655,10 @@ export async function openController(options: ControllerOptions, opening: import
         for (const suffix of ['', '-wal', '-shm'])
             await privateFile(path.join(state, 'controller.sqlite' + suffix));
         store = new Store(path.join(state, 'controller.sqlite'));
+        const resume = opening.resumeWorkId ? store.one('SELECT data FROM works WHERE id=?', opening.resumeWorkId) : undefined;
         const prepared = await opening.prepareStartup?.(Object.freeze({
             installationHome: home,
+            resumingLocalCheck: !!resume && JSON.parse(resume.data).kind === 'command-observation',
             projectRoots: Object.freeze(store.all('SELECT root FROM projects ORDER BY id').map(row => String(row.root)))
         }));
         if (prepared !== undefined && (!prepared || typeof prepared !== 'object' || Array.isArray(prepared) ||
@@ -5110,13 +5680,13 @@ export async function openController(options: ControllerOptions, opening: import
         if (options.effectsProfile)
             effective.effectsProfile = Object.freeze({ ...options.effectsProfile });
         if (options.effectDelegations) {
-            if (options.effectDelegations.some(v => !v.projectId || !v.targetId || !Number.isSafeInteger(v.operationLimit) || v.operationLimit < 1 ||
-                v.operationLimit > 100))
+            if (options.effectDelegations.some(v => !v.projectId || !v.targetId || !isDelegationLimit(v.operationLimit)))
                 throw Error('Invalid finite startup effects grants');
             for (const config of options.effectDelegations) {
-                const target = store.one('SELECT project FROM effect_targets WHERE id=?', config.targetId);
+                const target = store.one('SELECT project,data FROM effect_targets WHERE id=?', config.targetId);
                 if (!target || target.project !== config.projectId)
                     throw Error('Startup effect grant requires actual registered matching target');
+                branchTargetData(target.data);
             }
             effective.effectDelegations = Object.freeze(options.effectDelegations.map(v => Object.freeze({ ...v })));
         }
@@ -5125,7 +5695,7 @@ export async function openController(options: ControllerOptions, opening: import
             if (!Array.isArray(configs) || configs.length > 100 || new Set(configs.map(value => value.targetId)).size !== configs.length ||
                 configs.some(value => Object.keys(value).some(key => !['projectId', 'targetId', 'operationLimit', 'notifications'].includes(key)) ||
                     typeof value.projectId !== 'string' || !value.projectId || typeof value.targetId !== 'string' || !value.targetId ||
-                    !Number.isSafeInteger(value.operationLimit) || value.operationLimit < 1 || value.operationLimit > 100 ||
+                    !isDelegationLimit(value.operationLimit) ||
                     value.notifications !== 'allow-merge-notifications'))
                 throw Error('Finite distinct startup ordinary merge grants and explicit notification permission required');
             for (const config of configs) {

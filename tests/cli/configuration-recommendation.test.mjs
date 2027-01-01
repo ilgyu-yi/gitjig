@@ -9,5 +9,9 @@ test('public SDK-free recommendation is a reusable editable owner profile withou
  profile.ruleset.pullRequest.approvingCount=0;profile.ruleset.pullRequest.lastPushApproval=false;profile.ruleset.bypassUsers=[{userId:7,mode:'always'}];profile.ruleset.statusChecks={contexts:[{context:'actual-owner-check',integrationId:11}],strict:true};profile.mergeMethods={squash:true};
  const file=path.join(root,'owner-profile.json');await fs.writeFile(file,JSON.stringify(profile),{mode:0o600});assert.deepEqual(await readConfigurationProfile(file,[]),profile);
  for(const branch of ['*','main/*','../main','.hidden','a.lock','@','a//b','main\nother'])await assert.rejects(run('--branch',branch),e=>e.code===2);
+ const longest = 'a'.repeat(1024 - Buffer.byteLength('refs/heads/'));
+ assert.deepEqual(JSON.parse((await run('--branch',longest)).stdout).ruleset.include,['refs/heads/'+longest]);
+ await assert.rejects(run('--branch',longest+'x'),e=>e.code===2);
+ assert.equal(JSON.parse((await run('--provider','gitea','--branch',longest+'x')).stdout).protection.name,longest+'x');
  await assert.rejects(run('--branch','main','--home',path.join(root,'forbidden')),e=>e.code===2);await assert.rejects(fs.access(path.join(root,'forbidden')),{code:'ENOENT'});
 });

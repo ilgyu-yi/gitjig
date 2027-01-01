@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import {spawn} from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import {randomUUID} from 'node:crypto';
 import {Store} from '../../dist/controller/store.js';
 import {acquireOwner} from '../../dist/controller/ownership.js';
@@ -11,7 +13,8 @@ import {freeze} from '../../dist/controller/change-files.js';
 import {SourceBranchPreviewRuntime} from '../../dist/controller/source-branch-preview-runtime.js';
 import {SourceBranchPreviews} from '../../dist/controller/source-branch-previews.js';
 import {reconcileOwnedGitProcesses} from '../../dist/effects/native-git.js';
-const git='/opt/homebrew/bin/git';
+const git = '/opt/homebrew/bin/git';
+const execute = promisify(execFile);
 
 async function fixture(t,{format='sha1',count=0,emptySubtree=false,emptyProduct=false,newFileCases=false,geometryConflict=null}={}) {
     const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-source-snapshot-')));
@@ -19,13 +22,22 @@ async function fixture(t,{format='sha1',count=0,emptySubtree=false,emptyProduct=
     for(const directory of [home,source,operator])await fs.mkdir(directory,{mode:0o700});
     await fs.mkdir(path.join(home,'state'),{mode:0o700});
     const env={HOME:operator,PATH:'/opt/homebrew/bin:/usr/bin:/bin',LANG:'C',LC_ALL:'C',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',GIT_AUTHOR_NAME:'Owned fixture',GIT_AUTHOR_EMAIL:'fixture@example.invalid',GIT_COMMITTER_NAME:'Owned fixture',GIT_COMMITTER_EMAIL:'fixture@example.invalid'};
-    // Fixture setup/oracle commands are NOT product-owned process receipts.
-    const setup=(args,input)=>new Promise((resolve,reject)=>{
-        const child=spawn(git,['-c','gc.auto=0','-c','maintenance.auto=false',...args],{cwd:source,env,stdio:['pipe','pipe','pipe']});
-        const out=[],errors=[];const timer=setTimeout(()=>child.kill('SIGTERM'),5000);
-        child.stdout.on('data',b=>out.push(b));child.stderr.on('data',b=>errors.push(b));
-        child.once('error',reject);child.once('close',code=>{clearTimeout(timer);code===0?resolve(Buffer.concat(out)):reject(Error(Buffer.concat(errors).toString()));});child.stdin.end(input);
-    });
+    // Fixture Git shares the case deadline. Indexing is separate from the measured snapshot.
+    const setup = async (args, input) => {
+        t.signal.throwIfAborted();
+        const command = execute(git, ['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', ...args], {
+            cwd: source, env, encoding: 'buffer', signal: t.signal,
+        });
+        // An aborted execFile can reject while Git is still alive.
+        const closed = new Promise(resolve => command.child.once('close', resolve));
+        t.after(async () => {
+            const { child } = command;
+            if (child.pid && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+            await closed;
+        });
+        command.child.stdin?.end(input);
+        return (await command).stdout;
+    };
     await setup(['init','--template=','--initial-branch=main',`--object-format=${format}`]);
     await fs.writeFile(path.join(source,'code.txt'),'base\n');
     await fs.writeFile(path.join(source,'picture.png'),Buffer.from([137,80,78,71,0,255]));
@@ -248,6 +260,147 @@ for(const cancelled of [false,true])test('replaced spool namespace retains expli
     assert.ok((await fs.readdir(retained)).length>0,'owned old descriptor residue remains explicit, not attributed to replacement');
     assert.equal((await fs.stat(path.join(retained,'0'))).size,0,'post-open drift is refused before writing captured bytes');
     t.diagnostic(JSON.stringify({fixtureRoot:f.root,replacement,retained}));
+});
+
+for (const change of ['leaf after open', 'leaf during read', 'parent during read', 'link during read'])
+test('private preparation refuses displaced output before the next effect · ' + change, {timeout:45000}, async t => {
+    const f = await fixture(t), candidate = await f.capture('candidate'), open = fs.open;
+    const outside = path.join(f.root, 'displaced');
+    const effects = [];
+    let leaf, retained, replaced;
+    const displace = async () => {
+        retained = outside;
+        if (change === 'parent during read') {
+            await fs.rename(path.dirname(leaf), outside);
+            await fs.mkdir(path.dirname(leaf), {mode:0o700});
+            retained = path.join(outside, path.basename(leaf));
+        } else if (change === 'link during read') {
+            await fs.link(leaf, outside);
+        } else {
+            await fs.rename(leaf, outside);
+            await fs.writeFile(leaf, 'owner replacement', {mode:0o600, flag:'wx'});
+            replaced = await fs.stat(leaf);
+        }
+    };
+    t.mock.method(fs, 'open', async (name, ...args) => {
+        const handle = await open(name, ...args);
+        if (!leaf && String(name).includes('/gitjig-source-spool/') && args[0] === 'wx') {
+            leaf = name;
+            for (const key of ['chmod', 'writeFile', 'write']) {
+                const original = handle[key].bind(handle);
+                handle[key] = async (...values) => {
+                    if (retained) effects.push(key);
+                    return original(...values);
+                };
+            }
+            if (change === 'leaf after open') await displace();
+        } else if (String(name).startsWith(f.base.root + path.sep) || String(name).startsWith(candidate.root + path.sep)) {
+            const read = handle.read.bind(handle);
+            handle.read = async (...values) => {
+                const result = await read(...values);
+                if (leaf && !retained && result.bytesRead) await displace();
+                return result;
+            };
+        }
+        return handle;
+    });
+    const result = await f.run(candidate, []);
+    assert.equal(result.value.kind, 'unavailable');
+    assert.ok(retained);
+    assert.deepEqual(effects, []);
+    assert.equal((await fs.stat(retained)).size, 0);
+    if (replaced) {
+        assert.equal((await fs.stat(leaf)).ino, replaced.ino);
+        assert.equal(await fs.readFile(leaf, 'utf8'), 'owner replacement');
+    }
+});
+
+for (const format of ['sha1', 'sha256'])
+test(format + ' preparation rejects a same-size edit of the private Git input before import', {timeout:45000}, async t => {
+    const f = await fixture(t, {format}), original = Buffer.from('reviewed candidate content\n');
+    await fs.writeFile(path.join(f.source, 'code.txt'), original);
+    const candidate = await f.capture('candidate'), open = fs.open;
+    let altered = false;
+    t.mock.method(fs, 'open', async (name, ...args) => {
+        const handle = await open(name, ...args);
+        if (String(name).includes('/gitjig-source-spool/') && args[0] === 'wx') {
+            const write = handle.write.bind(handle);
+            handle.write = async (bytes, offset, length, position) => {
+                const result = await write(bytes, offset, length, position);
+                if (!altered && bytes.subarray(offset, offset + result.bytesWritten).equals(original)) {
+                    await fs.writeFile(name, Buffer.alloc(original.length, 0x78), {flag:'r+'});
+                    altered = true;
+                }
+                return result;
+            };
+        }
+        return handle;
+    });
+    const result = await f.run(candidate, ['code.txt']);
+    assert.ok(altered);
+    assert.equal(result.value.kind, 'unavailable');
+    assert.match(result.value.reason, /spool.*reviewed/i);
+    for (const id of result.commandIds) {
+        const log = path.join(result.clientRoot, 'runs', id, 'descriptor.json');
+        const {argv} = JSON.parse(await fs.readFile(log, 'utf8'));
+        assert.ok(!argv.includes('hash-object') || !argv.includes('-w'));
+    }
+});
+
+test('private preparation leaves the replacement of an observed input intact during cleanup', {timeout:45000}, async t => {
+    const f = await fixture(t), candidate = await f.capture('candidate');
+    const open = fs.open, lookup = fs.lstat, current = fsSync.lstatSync;
+    let leaf, observed = false, replacement;
+    const replace = () => {
+        fsSync.renameSync(leaf, path.join(f.root, 'retired'));
+        fsSync.writeFileSync(leaf, 'owner replacement', {flag:'wx', mode:0o600});
+        replacement = current(leaf);
+    };
+    t.mock.method(fs, 'open', async (name, ...args) => {
+        if (!leaf && String(name).includes('/gitjig-source-spool/') && args[0] === 'wx') leaf = name;
+        return open(name, ...args);
+    });
+    // After the post-command observation, cross the next lookup boundary. An async lookup can
+    // return a stale result. A synchronous lookup observes the replacement before withdrawal.
+    t.mock.method(fs, 'lstat', async (name, ...args) => {
+        const stat = await lookup(name, ...args);
+        if (name === leaf && !replacement) {
+            if (observed) replace();
+            observed = true;
+        }
+        return stat;
+    });
+    t.mock.method(fsSync, 'lstatSync', (name, ...args) => {
+        if (name === leaf && observed && !replacement) replace();
+        return current(name, ...args);
+    });
+    const result = await f.run(candidate, []);
+    assert.ok(replacement);
+    assert.equal((await fs.stat(leaf)).ino, replacement.ino);
+    assert.equal(await fs.readFile(leaf, 'utf8'), 'owner replacement');
+    assert.equal(result.value.kind, 'unavailable');
+});
+
+test('private preparation never syncs a displaced spool directory', {timeout:45000}, async t => {
+    const f = await fixture(t), candidate = await f.capture('candidate'), open = fs.open;
+    let directory, moved = false, synced = false;
+    t.mock.method(fs, 'open', async (name, ...args) => {
+        const handle = await open(name, ...args);
+        if (String(name).includes('/gitjig-source-spool/') && args[0] === 'wx') directory = path.dirname(name);
+        if (!moved && name === directory) {
+            moved = true;
+            await fs.rename(directory, path.join(f.root, 'moved inputs'));
+            await fs.mkdir(directory, {mode:0o700});
+            const sync = handle.sync.bind(handle);
+            handle.sync = async () => { synced = true; return sync(); };
+        }
+        return handle;
+    });
+    const result = await f.run(candidate, []);
+    assert.equal(result.value.kind, 'unavailable');
+    assert.ok(moved);
+    assert.equal(synced, false);
+    assert.deepEqual(await fs.readdir(directory), []);
 });
 
 test('actual partial-spool chmod failure retains original diagnosis, closes FDs and leaves no untracked leaf',{timeout:45000},async t=>{

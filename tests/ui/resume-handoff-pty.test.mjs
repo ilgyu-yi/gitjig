@@ -46,7 +46,7 @@ for(const feedback of [false,true])test('actual work discovery carries resume to
         other(false,['Gitjig commands · search'],'/work\r',unchanged),
         other(false,['Original work and allowances'],'Original resume handoff intent\r',unchanged),
         other(false,['Work recovery · ',...workFeedback],'Review resume\r',unchanged),
-        other(false,['Resume review only · #'+f.cid+' · P','Back without changes'],'Open original conversation and review resume\r',unchanged),
+        other(false,['Resume review only','#'+f.cid,'Project · P','→ Back without changes'],'Open original conversation and review resume\r',unchanged),
         owner(false,['Resume · P · #'+begun.workId,'Open resume confirmation',...reviewFeedback,...limits],'\r',unchanged),
         owner(false,['Resume · P · #'+begun.workId,'Resume this original work','Back without changes'],'\r',unchanged),
         owner(true,['Model: original'],'\x07',clean),

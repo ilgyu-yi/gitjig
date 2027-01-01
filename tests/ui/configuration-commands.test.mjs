@@ -14,6 +14,7 @@ import { configurationCommands } from '../../dist/ui/configuration-commands.js';
 import { createNativeEditorFactory } from '../../dist/ui/native-editor.js';
 import { NativePane } from '../../dist/ui/native-pane.js';
 import { HostPicker } from '../../dist/ui/host-picker.js';
+import { uiText } from '../../dist/ui/i18n.js';
 import { stripTerminalSequences } from '@earendil-works/pi-tui';
 
 test('public picker bounds large lists, pages, filters exact values and cancels once', () => {
@@ -40,6 +41,32 @@ test('public picker bounds large lists, pages, filters exact values and cancels 
     recovered.handleInput('NO_MATCH');recovered.handleInput('\x15');assert.match(stripTerminalSequences(recovered.render(80).join('\n')),/1000\/1000 items/);recovered.handleInput('\r');assert.equal(selected.at(-1),'item-0000');
     const unavailable=new HostPicker('Projects',[],()=>assert.fail('Empty inventory selected'),()=>cancelled++,()=>8);
     const noItems=stripTerminalSequences(unavailable.render(32).join('\n'));assert.match(noItems,/No items available/);assert.match(noItems,/0\/0 items/);assert.doesNotMatch(noItems,/No matching/);unavailable.handleInput('\r');unavailable.handleInput('\x1b');assert.equal(cancelled,2);
+});
+
+test('compact confirmations show the full decision and both actions without moving the selection', () => {
+    initTheme('dark', false); createNativeEditorFactory();
+    for (const locale of ['en','ko']) for (const [prompt, action] of [
+        ['goal.cancelScope','goal.confirmCancel'], ['goal.reopenMeaning','goal.reopenConfirm']
+    ]) {
+        const title = uiText(locale, prompt), back = uiText(locale, 'goal.back'), confirm = uiText(locale, action);
+        let available = 10, selected;
+        const picker = new HostPicker(title, [back,confirm], value => { selected = value; }, () => assert.fail(), () => available, locale);
+        const render = () => picker.render(40).map(stripTerminalSequences);
+        const lines = render();
+        assert.ok(lines.join('').replace(/\s/g,'').startsWith(title.replace(/\s/g,'')));
+        assert.ok(lines.some(line => line.includes('→ ' + back)));
+        assert.ok(lines.some(line => line.includes(confirm)));
+        picker.handleInput('\x1b[B');
+        available = 2;
+        const compact = render();
+        assert.ok(compact.length <= available + 4);
+        assert.ok(compact[0].endsWith('…'));
+        assert.ok(compact.some(line => line.includes('→ ' + confirm)));
+        assert.ok(compact.some(line => line.includes(back)));
+        picker.handleInput('\r');
+        assert.equal(selected, confirm);
+        picker.dispose();
+    }
 });
 
 test('picker keeps authored context and selected action across compact resize', () => {

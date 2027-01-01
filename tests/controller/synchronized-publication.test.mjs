@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {freeze} from '../../dist/controller/change-files.js';
 import {lifecycleEffectHolds} from '../../dist/controller/completed-resources.js';
@@ -8,17 +9,27 @@ import {nativeAdministrativeScopeView} from '../../dist/controller/scope-project
 import {manifestScopeEvidence} from '../../dist/controller/verification-strategies.js';
 import {configureOwnedContributionFixture,configureOwnedMergeFixture} from '../../.qualification/controller-testing.js';
 import {subject} from './hosted-core-fixture.mjs';
+import {fixtureDirectoryOutsideCheckout} from '../helpers/temporary-directory.mjs';
 import {mergeFixture} from '../platform/merge-fixture.mjs';
+import {cancelAtResponseEnd} from '../platform/repository-configuration-fixture.mjs';
 
+// The hosted subject redirects TMPDIR into its own home until teardown.
+// Keep both receivers outside the checkout and independent of that home.
+const fixtureRoot=fixtureDirectoryOutsideCheckout(tmpdir());
 for (const renew of [false,true]) test(renew ? 'owner reauthorization preserves the exact hosted source continuation' :
     'owned Git source continuation attributes a peer file and retires its refused handoff after landing', {timeout:45000}, async t => {
-    const ref='refs/heads/feature/path', f=await subject({normalNative:true,ref,readAllRefs:true});
+    const previous=process.env.TMPDIR;
+    t.after(()=>{if(previous===undefined)delete process.env.TMPDIR;else process.env.TMPDIR=previous;});
+    let interruptFetch;
+    const ref='refs/heads/feature/path', f=await subject({normalNative:true,ref,readAllRefs:true,native:{fixtureRoot,onUpload:()=>interruptFetch?.()}});
     try {
+        assert.equal(path.dirname(f.native.root),fixtureRoot);
         const git=async (args,input)=>(await f.native.command(args,input)).toString().trimEnd();
         await git(['update-ref',ref,f.native.B]);
         f.configure();
         const {targetId}=await f.c.registerHostedIntegrationTarget({...f.registration,ref});
-        const github=await mergeFixture(t,{fixtureRoot:path.dirname(f.native.root),nativeRepository:{bare:f.native.receiver},checkFile:'consumer.cjs'});
+        const github=await mergeFixture(t,{fixtureRoot,nativeRepository:{bare:f.native.receiver},checkFile:'consumer.cjs'});
+        assert.equal(path.dirname(github.root),fixtureRoot);
         configureOwnedContributionFixture(f.c,{origin:github.origin,token:'owned-native-merge-only'});
         configureOwnedMergeFixture(f.c,{origin:github.origin,token:'owned-native-merge-only'});
         const {resourceId}=await f.c.trackRepositoryResource({repository:github.subject.target,kind:'pull-request',number:12});
@@ -111,6 +122,47 @@ for (const renew of [false,true]) test(renew ? 'owner reauthorization preserves 
         await git(['update-ref',ref,synchronized,prior.integrationCommit]);
         github.options.mergeableState='clean';
 
+        if (retryId) {
+            const owner=new AbortController(),start=f.rest.requests.length;
+            const before=reviewed.length,spent=f.c.inspectWork(workId).allowance.consumed;
+            const context=f.c.inspectIntegrationPreparation(retryId);
+            // Interrupt the actual native fetch between the two hosted identity checks.
+            interruptFetch=()=>owner.abort(Error('private caller text'));
+            const cancelled=await f.c.prepareRetainedIntegration({operationId:retryId,workId,targetId,model:f.model,
+                expectedContext:context.contextFingerprint,signal:owner.signal});
+            interruptFetch=undefined;
+            assert.ok(owner.signal.aborted);
+            assert.equal(f.rest.requests.slice(start).filter(r=>r.path==='/user').length,1);
+            assert.equal(cancelled.phase,'REFUSED');
+            assert.doesNotMatch(f.c.store.one('SELECT data FROM effect_operations WHERE id=?',retryId).data,/private caller text/);
+            assert.match(cancelled.blocked.join(),/cancel|abort/i);
+            assert.equal(f.c.inspectWork(workId).allowance.consumed,spent+1);
+            assert.equal(f.c.inspectWork(workId).allowance.reserved,0);
+            assert.equal(reviewed.length,before);
+        }
+        if (retryId) {
+            // Expire the budget in force at the source read exactly as the base ref arrives.
+            const deadline=new AbortController(),timeout=AbortSignal.timeout.bind(AbortSignal);
+            const start=f.rest.requests.length,limit=Number(process.env.GITJIG_HOSTED_OPERATION_MS??3600000);
+            const clock=t.mock.method(AbortSignal,'timeout',ms=>
+                ms===limit&&f.rest.requests.length===start?deadline.signal:timeout(ms));
+            const finish=cancelAtResponseEnd(t,deadline,req=>req.path==='/repos/owner/repo/git/ref/heads/main');
+            const before=reviewed.length,spent=f.c.inspectWork(workId).allowance.consumed;
+            const context=f.c.inspectIntegrationPreparation(retryId);
+            const expired=await f.c.prepareRetainedIntegration({operationId:retryId,workId,targetId,model:f.model,expectedContext:context.contextFingerprint});
+            clock.mock.restore();
+            finish.mock.restore();
+            assert.ok(deadline.signal.aborted);
+            assert.equal(f.rest.requests.slice(start).filter(r=>r.path==='/user').length,2);
+            assert.equal(expired.phase,'REFUSED');
+            assert.match(expired.blocked.join(),/deadline exceeded/);
+            assert.doesNotMatch(expired.blocked.join(),/private owner reason/);
+            assert.equal(f.c.inspectWork(workId).allowance.consumed,spent+1);
+            assert.equal(f.c.inspectWork(workId).allowance.reserved,0);
+            assert.equal(reviewed.length,before);
+            assert.equal(f.native.requests.filter(row=>row.path.endsWith('/git-receive-pack')).length,1);
+        }
+
         const context=retryId ? f.c.inspectIntegrationPreparation(retryId) : f.c.inspectFirstIntegrationPreparation(workId,targetId,prior.operationId);
         if (retryId) assert.deepEqual(context.context.holds,[]);
         else assert.equal(context.eligible,true,JSON.stringify(context.holds??[]));
@@ -123,23 +175,23 @@ for (const renew of [false,true]) test(renew ? 'owner reauthorization preserves 
         assert.equal(reviewed.at(-1).predicate,'complete-native-synchronized-source-manifest-scope/v1');
         if (renew) {
             assert.equal(continued.operationId,retryId);
-            assert.equal(f.native.requests.filter(row=>row.path.endsWith('/git-receive-pack')).length,1);
-            github.pass();f.pass();return;
+        } else {
+            // Bind the controlled work to a conversation to inspect its lifecycle boundary.
+            const conversationId=f.c.createConversation({projectId:'P'}).conversationId;
+            f.c.store.run("UPDATE works SET data=json_set(data,'$.conversation',?) WHERE id=?",conversationId,workId);
+            const holdsOriginal=()=>[...lifecycleEffectHolds(f.c.store,conversationId)].some(hold=>hold.operationId===original.operationId);
+            assert.equal(holdsOriginal(),true);
+            const successor=await f.c.prepareOwnerMerge(workId,mergeTarget,continued.operationId);
+            assert.equal(f.c.inspectMerge(original.operationId).successorOperationId,successor.operationId);
+            assert.equal(successor.ownerHandoff.baseCommit,advancedBase);
+            assert.equal(successor.ownerHandoff.headCommit,synchronized);
+            const merged=await github.mergeAsMaintainer();
+            assert.equal((await f.c.reconcileMerge(successor.operationId)).mergedCommit,merged);
+            assert.equal(holdsOriginal(),false);
+            assert.equal(github.puts(),0);
         }
-        // Bind the controlled work to a conversation to inspect its lifecycle boundary.
-        const conversationId=f.c.createConversation({projectId:'P'}).conversationId;
-        f.c.store.run("UPDATE works SET data=json_set(data,'$.conversation',?) WHERE id=?",conversationId,workId);
-        const holdsOriginal=()=>[...lifecycleEffectHolds(f.c.store,conversationId)].some(hold=>hold.operationId===original.operationId);
-        assert.equal(holdsOriginal(),true);
-        const successor=await f.c.prepareOwnerMerge(workId,mergeTarget,continued.operationId);
-        assert.equal(f.c.inspectMerge(original.operationId).successorOperationId,successor.operationId);
-        assert.equal(successor.ownerHandoff.baseCommit,advancedBase);
-        assert.equal(successor.ownerHandoff.headCommit,synchronized);
-        const merged=await github.mergeAsMaintainer();
-        assert.equal((await f.c.reconcileMerge(successor.operationId)).mergedCommit,merged);
-        assert.equal(holdsOriginal(),false);
         assert.equal(f.native.requests.filter(row=>row.path.endsWith('/git-receive-pack')).length,1);
-        assert.equal(github.puts(),0);
+        t.signal.throwIfAborted();
         github.pass();
         f.pass();
     } finally { await f.close(); }

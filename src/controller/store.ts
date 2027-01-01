@@ -1,6 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
+const ownerCancellationWork = `CASE WHEN json_valid(origin) THEN
+    CASE WHEN json_extract(origin,'$.kind')='owner-task-cancel' THEN json_extract(origin,'$.requestedWork.id') END END`;
 interface StoreFileIdentity {
     file: string;
     device: string;
@@ -69,6 +71,8 @@ export class Store {
             this.db.exec(`BEGIN IMMEDIATE;
  CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,root TEXT NOT NULL,profile TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY,conversation TEXT,origin TEXT NOT NULL,raw TEXT NOT NULL);
+ CREATE INDEX IF NOT EXISTS owner_work_cancellations ON sources(${ownerCancellationWork})
+    WHERE conversation IS NULL AND ${ownerCancellationWork} IS NOT NULL;
  CREATE TABLE IF NOT EXISTS works(id TEXT PRIMARY KEY,project TEXT REFERENCES projects(id),source TEXT NOT NULL REFERENCES sources(id),predecessor TEXT,lineage TEXT NOT NULL,state TEXT NOT NULL,epoch INTEGER NOT NULL,generation INTEGER NOT NULL,current_result TEXT,data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS requirements(work TEXT NOT NULL,version INTEGER NOT NULL,raw TEXT NOT NULL,interpretation TEXT NOT NULL,PRIMARY KEY(work,version));
  CREATE TABLE IF NOT EXISTS budgets(lineage TEXT NOT NULL,kind TEXT NOT NULL,lim INTEGER NOT NULL CHECK(lim>=0),consumed INTEGER NOT NULL CHECK(consumed>=0),reserved INTEGER NOT NULL CHECK(reserved>=0),PRIMARY KEY(lineage,kind));
@@ -114,9 +118,11 @@ export class Store {
  CREATE INDEX IF NOT EXISTS capacity_leases_by_run ON capacity_leases(run);
  CREATE TABLE IF NOT EXISTS effect_targets(id TEXT PRIMARY KEY,project TEXT REFERENCES projects(id),data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS effect_delegations(id TEXT PRIMARY KEY,root TEXT NOT NULL REFERENCES works(id),target TEXT NOT NULL REFERENCES effect_targets(id),epoch INTEGER NOT NULL,data TEXT NOT NULL);
+ CREATE INDEX IF NOT EXISTS effect_delegations_root ON effect_delegations(root);
  CREATE TABLE IF NOT EXISTS authority_observations(id TEXT PRIMARY KEY,target TEXT NOT NULL REFERENCES effect_targets(id),data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS effect_operations(id TEXT PRIMARY KEY,work TEXT NOT NULL REFERENCES works(id),target TEXT NOT NULL REFERENCES effect_targets(id),grant_id TEXT NOT NULL REFERENCES effect_delegations(id),phase TEXT NOT NULL,data TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS effect_operations_work ON effect_operations(work);
+ CREATE INDEX IF NOT EXISTS effect_operations_grant ON effect_operations(grant_id);
  CREATE TABLE IF NOT EXISTS effect_receipts(id TEXT PRIMARY KEY,operation TEXT NOT NULL REFERENCES effect_operations(id),kind TEXT NOT NULL,data TEXT NOT NULL);
 
  `);
@@ -184,6 +190,20 @@ export class Store {
             throw e;
         }
     }
+    /** A cache key local to this connection. Rollback does not rewind total_changes(),
+     * so a provisional read must never enter or use a committed cache. */
+    committedRevision() {
+        if (this.db.isTransaction) return;
+        return this.mutationIdentity();
+    }
+    /** Compare the beginning and end of one read, even inside a transaction. */
+    mutationIdentity() {
+        const local = this.one('SELECT total_changes() AS n').n;
+        const external = this.one('PRAGMA data_version').data_version;
+        const schema = this.one('PRAGMA schema_version').schema_version;
+        if (![local, external, schema].every(value => Number.isSafeInteger(value) && value >= 0)) return;
+        return JSON.stringify([local, external, schema]);
+    }
     one(sql: string, ...values: (string | number | null)[]): any {
         return this.db.prepare(sql).get(...values);
     }
@@ -192,6 +212,12 @@ export class Store {
     }
     run(sql: string, ...values: (string | number | null)[]) {
         return this.db.prepare(sql).run(...values);
+    }
+    // Reaffirming an existing cancellation records a new source without advancing the work epoch.
+    latestOwnerCancellation(work: { id: string; source: string; state: string }): string | null {
+        if (work.state !== 'CANCELLED') return null;
+        return this.one(`SELECT id FROM sources WHERE conversation IS NULL AND ${ownerCancellationWork}=?
+            AND json_extract(origin,'$.requestedWork.sourceId')=? ORDER BY rowid DESC LIMIT 1`, work.id, work.source)?.id ?? null;
     }
     setWorkStateAt(id: string, state: string, epoch: number, generation: number) {
         // Older producers still settle their own run and resources independently.

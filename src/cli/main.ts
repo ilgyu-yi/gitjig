@@ -1,83 +1,29 @@
 #!/usr/bin/env node
 import { matchesExternalModel } from '../controller/model-choice.js';
-import { maximumAllowance } from '../app/operational-limits.js';
+import { LocalCandidateStale } from '../controller/types.js';
 import { homedir } from 'node:os';
 import { captureSourceGitRoute } from '../effects/source-policy.js';
 import { captureClaudeOperatorEnvironment } from '../app/bridge-connection.js';
 import { isAbsolute, resolve } from 'node:path';
 import { parseInvocation, required, nonnegativeInteger, startupMode, UsageError, usage } from './arguments.js';
-import { changeCommandResult, changeReplanExitCode } from './change-result.js';
+import {
+    changeOptions, conversationOptions, deliveryOptions, goalOptions, localOptions, paginationOptions,
+    repositoryOptions, resumeOptions, runtimeProfile, validateSetup,
+} from './command-options.js';
+import { changeCommandResult } from './change-result.js';
+import { commandExitCode } from './command-status.js';
 import { resolveApplicationHome } from '../app/home.js';
 import { initializeApplicationEnvironment } from '../app/environment.js';
 import { assertCompatibleNode } from '../app/runtime-requirements.js';
-import { isRecord } from '../shared/values.js';
+import { isRecord, sameJson } from '../shared/values.js';
 import type { CommandKey } from '../ui/command-key.js';
-import type { RuntimeProfile, ObservationResult } from '../controller/types.js';
-import type { ChangeView } from '../controller/change-types.js';
-import type { EffectsProfile, EffectView, EffectDelegationConfig } from '../controller/effect-types.js';
-import type { RepositoryConfigurationView, RepositoryConfigurationAudit } from '../controller/configuration-types.js';
-import type { PublicationView } from '../controller/publication-types.js';
+
 async function githubCredential(file: string, projectRoots: readonly string[], label = 'GitHub credential profile'): Promise<{
     token: string;
 }> {
     return (await import('../app/repository-credential.js')).readRepositoryCredential(file, projectRoots, label);
 }
-function runtimeProfile(options: ReadonlyMap<string, string>): RuntimeProfile | undefined {
-    const names = ['docker-binary', 'docker-context', 'image', 'docker-config-directory'];
-    if (!names.some(name => options.has(name)))
-        return undefined;
-    const dockerBinary = required(options, 'docker-binary');
-    if (!isAbsolute(dockerBinary))
-        throw new UsageError('--docker-binary must be absolute');
-    return {
-        dockerBinary, dockerContext: required(options, 'docker-context'), image: required(options, 'image'), ...(options.has('docker-config-directory')
-            ? { dockerConfigDirectory: required(options, 'docker-config-directory') }
-            : {})
-    };
-}
-function boundedOption(options: ReadonlyMap<string, string>, key: string): number | undefined {
-    if (!options.has(key))
-        return undefined;
-    const value = nonnegativeInteger(required(options, key), key);
-    if (value < 1)
-        throw new UsageError(`--${key} must be a positive safe integer`);
-    return value;
-}
-function observationExit(result: ObservationResult): number {
-    return result.status === 'succeeded' || result.status === 'delivered' ? 0 : result.status === 'failed' ? 1 : 2;
-}
-function effectsProfile(options: ReadonlyMap<string, string>): EffectsProfile | undefined {
-    if (!['git-binary', 'git-timeout-ms', 'git-output-bytes'].some(name => options.has(name)))
-        return undefined;
-    const gitBinary = required(options, 'git-binary');
-    if (!isAbsolute(gitBinary))
-        throw new UsageError('--git-binary must be absolute');
-    const commandTimeoutMs = options.has('git-timeout-ms') ? nonnegativeInteger(required(options, 'git-timeout-ms'), 'git-timeout-ms') : 10000;
-    const maxOutputBytes = options.has('git-output-bytes') ? nonnegativeInteger(required(options, 'git-output-bytes'), 'git-output-bytes') : 1024 * 1024;
-    if (commandTimeoutMs < 1 || commandTimeoutMs > 120000)
-        throw new UsageError('--git-timeout-ms must be between 1 and 120000');
-    if (maxOutputBytes < 1 || maxOutputBytes > 16 * 1024 * 1024)
-        throw new UsageError('--git-output-bytes must be between 1 and 16777216');
-    return { gitBinary, commandTimeoutMs, maxOutputBytes };
-}
-function integrationGrants(value: string | undefined): readonly EffectDelegationConfig[] | undefined {
-    if (value === undefined)
-        return undefined;
-    const grants = value.split(',').map(part => {
-        const pieces = part.split(':');
-        if (pieces.length !== 3 || !/^[A-Za-z0-9_-]{1,100}$/.test(pieces[0]!) || !/^[A-Za-z0-9_-]{1,100}$/.test(pieces[1]!)) {
-            throw new UsageError('--delegate-integrations requires PROJECT:TARGET:LIMIT triples');
-        }
-        const operationLimit = nonnegativeInteger(pieces[2]!, 'delegate-integrations');
-        if (operationLimit < 1 || operationLimit > 100)
-            throw new UsageError('Integration limits must be between 1 and 100');
-        return { projectId: pieces[0]!, targetId: pieces[1]!, operationLimit };
-    });
-    if (grants.length > 100 || new Set(grants.map(grant => `${grant.projectId}:${grant.targetId}`)).size !== grants.length) {
-        throw new UsageError('Integration grants require at most100 distinct project/target pairs');
-    }
-    return grants;
-}
+
 async function main(args: readonly string[]): Promise<number> {
     const initialDirectory = process.cwd();
     const runtimeEnvironment = Object.freeze({ ...process.env, HOME: homedir() });
@@ -92,10 +38,20 @@ async function main(args: readonly string[]): Promise<number> {
     if (!args.length && process.stdin.isTTY && process.stdout.isTTY)
         args = ['conversation', 'ui'];
     if (!args.length || (args.length === 1 && args[0] === '--help')) {
-        console.log(usage);
+        const { helpIdentity } = await import('../app/identity.js');
+        console.log(usage(helpIdentity()));
         return 0;
     }
-    const { command, options } = parseInvocation(args);
+    const invocation = parseInvocation(args);
+    const { command, options } = invocation;
+    if (command === 'guide') {
+        const { guideTopics, isGuideTopic, readGuide } = await import('../app/guide.js');
+        const topic = options.get('topic') ?? 'index';
+        if (!isGuideTopic(topic))
+            throw new UsageError('Unknown guide topic. Choose one of: ' + guideTopics.join(', '));
+        process.stdout.write(await readGuide(topic));
+        return 0;
+    }
     if (command === 'setup edit' && (!process.stdin.isTTY || !process.stdout.isTTY))
         throw new UsageError('Setup editing requires an interactive terminal; use setup inspect or setup save --file for noninteractive repair');
     // Retain explicit launch choices before bridge startup changes cwd/HOME.
@@ -153,386 +109,44 @@ async function main(args: readonly string[]): Promise<number> {
         return 0;
     }
     // Complete syntax checks before opening state or taking its writer lock.
-    if (command === 'auth login') {
-        required(options, 'provider');
-        if (!['api_key', 'oauth'].includes(required(options, 'method')))
-            throw new UsageError('--method must be api_key or oauth');
-        if (!process.stdin.isTTY || !process.stderr.isTTY)
-            throw new UsageError('Login requires an interactive terminal');
-    }
-    if (command === 'auth logout' || command === 'models default')
-        required(options, 'provider');
-    if (command === 'models default')
-        required(options, 'model');
-    if (command === 'models role-set' || command === 'models role-reset') {
-        const { applicationModelRoles } = await import('../app/model-roles.js');
-        if (!(applicationModelRoles as readonly string[]).includes(required(options, 'role')))
-            throw new UsageError('Unknown workflow role');
-    }
-    if (command === 'models role-set') {
-        required(options, 'provider');
-        required(options, 'model');
-    }
-    if (options.has('thinking') && !['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(required(options, 'thinking')))
-        throw new UsageError('Invalid thinking level');
-    if (command === 'change start' || command === 'change prepare') {
-        if (options.has('provider') !== options.has('model') || options.has('thinking') && !options.has('model'))
-            throw new UsageError('Application model selection requires paired --provider and --model');
-        if (options.has('model-profile') && options.has('provider'))
-            throw new UsageError('Choose an application model or --model-profile');
-        if (command === 'change prepare' && (options.has('model-source') && options.get('model-source') !== 'application' || options.has('provider') && options.get('model-source') !== 'application'))
-            throw new UsageError('Use --model-source application for application preparation');
-    }
-    if (command === 'models scope')
-        required(options, 'patterns');
-    if ((command === 'models configure' || command === 'setup save') && !isAbsolute(required(options, 'file')))
-        throw new UsageError('--file must be an absolute owner-only JSON file');
-    if (command === 'settings set') {
-        required(options, 'key');
-        required(options, 'value');
-    }
-    if (command === 'settings approve-project')
-        required(options, 'project');
-    if (command === 'project register') {
-        required(options, 'id');
-        required(options, 'root');
-    }
-    if (command.startsWith('goal ') && !['goal create', 'goal list'].includes(command))
-        required(options, 'goal');
-    if (['goal run', 'goal resume', 'goal pause', 'goal cancel', 'goal revise', 'goal extend', 'goal reopen'].includes(command))
-        nonnegativeInteger(required(options, 'revision'), 'revision');
-    if (['goal pause', 'goal cancel', 'goal revise', 'goal extend', 'goal reopen'].includes(command))
-        required(options, 'reason');
-    if (command === 'goal create')
-        required(options, 'conversation');
-    let goalCriteria: string[] | undefined;
-    let requestedGoalEndpoint: import('../controller/goal-types.js').GoalEndpoint | undefined;
-    if (command === 'goal create' || command === 'goal revise') {
-        const { goalEndpoint } = await import('../controller/goal-definition.js');
-        requestedGoalEndpoint = goalEndpoint(required(options, 'endpoint'));
-        required(options, 'objective');
-        let values: unknown;
-        try {
-            values = JSON.parse(required(options, 'criteria'));
-        }
-        catch {
-            throw new UsageError('--criteria requires a non-empty JSON array of strings');
-        }
-        if (!Array.isArray(values) || !values.length || !values.every(x => typeof x === 'string' && x.trim()))
-            throw new UsageError('--criteria requires an explicit nonempty JSON string array');
-        goalCriteria = values;
-    }
-    if (command === 'goal extend')
-        nonnegativeInteger(required(options, 'units'), 'units');
-    if (options.has('turn-limit'))
-        nonnegativeInteger(required(options, 'turn-limit'), 'turn-limit');
-    const repositoryProvider = options.get('provider') ?? 'github';
-    if (command === 'repo inspect') {
-        required(options, 'owner');
-        required(options, 'repo');
-        required(options, 'credential-profile');
-        if (!['github', 'gitea', 'gitlab'].includes(repositoryProvider))
-            throw new UsageError('--provider must be github, gitea or gitlab');
-        if (repositoryProvider === 'github') {
-            if (options.has('api-base'))
-                throw new UsageError('GitHub inspection uses fixed GitHub.com; --api-base belongs to Gitea/GitLab only');
-        }
-        else {
-            const base = required(options, 'api-base'),
-                { repositoryApiBase } = await import('../platform/repository-inspect-transport.js'),
-                { validateRepositoryInspectionTarget } = await import('../platform/repository-inspect.js');
-            try {
-                repositoryApiBase(repositoryProvider as 'gitea' | 'gitlab', base);
-                validateRepositoryInspectionTarget(repositoryProvider as 'gitea' | 'gitlab', required(options, 'owner'), required(options, 'repo'),
-                    options.get('branch'));
-            }
-            catch (error) {
-                throw new UsageError(error instanceof Error ? error.message : 'Invalid repository inspection target');
-            }
-        }
-    }
-    const configurationNetwork = ['repo preview', 'repo apply', 'repo reconcile', 'repo audit', 'repo guide'].includes(command);
-    if (command === 'merge register-target') {
-        for (const field of ['resource', 'source-target', 'base', 'credential-profile'])
-            required(options, field);
-        try {
-            (await import('../platform/github-merge-protocol.js')).mergeBranchName(required(options, 'base'));
-        }
-        catch {
-            throw new UsageError('--base requires one literal Git branch name');
-        }
-    }
-    const mergeRegistrationRequest = command === 'merge register-target'
-        ? Object.freeze({
-            resourceId: required(options, 'resource'), sourceBranchTargetId: required(options, 'source-target'),
-            baseRef: required(options, 'base')
-        })
-        : undefined;
-    const contributionNetwork = ['repo track', 'repo parent', 'repo refresh'].includes(command);
-    if (contributionNetwork)
-        required(options, 'credential-profile');
-    if (command === 'repo track') {
-        required(options, 'repository-profile');
-        const kind = required(options, 'kind');
-        if (kind !== 'issue' && kind !== 'pull-request')
-            throw new UsageError('--kind must be issue or pull-request');
-    }
-    const contributionNumber = command === 'repo track' ? nonnegativeInteger(required(options, 'number'), 'number') : undefined;
-    if (contributionNumber !== undefined && contributionNumber < 1)
-        throw new UsageError('--number must be positive');
-    if (['repo parent', 'repo contributions', 'repo summary'].includes(command))
-        required(options, 'resource');
-    const contributionRevision = command === 'repo parent'
-        ? nonnegativeInteger(required(options, 'revision'), 'revision')
-        : command === 'repo summary' && options.has('revision') ? nonnegativeInteger(required(options, 'revision'), 'revision') : undefined;
-    const resourceIds = command === 'repo refresh' && options.has('resources') ? required(options, 'resources').split(',') : undefined;
-    if (resourceIds && (resourceIds.length > 4 || new Set(resourceIds).size !== resourceIds.length ||
-        resourceIds.some(id => !id || !/^[A-Za-z0-9_-]{1,100}$/.test(id))))
-        throw new UsageError('--resources requires one to four distinct resource IDs');
-    const observedRegistration = command === 'repo register-target' && !options.has('target-profile');
-    if (command === 'repo register-target') {
-        if (!observedRegistration) {
-            required(options, 'target-profile');
-            if (['provider', 'api-base', 'owner', 'repo', 'credential-profile'].some(k => options.has(k)))
-                throw new UsageError('Choose --target-profile or observed provider registration, not both');
-        }
-        else {
-            const provider = required(options, 'provider');
-            required(options, 'owner');
-            required(options, 'repo');
-            required(options, 'credential-profile');
-            const { validateGitHubConfigurationPath, validateRepositoryIdentityPath } = await import('../platform/repository-identity.js');
-            try {
-                if (provider === 'github') {
-                    if (options.has('api-base'))
-                        throw Error('GitHub registration uses fixed GitHub.com; no --api-base');
-                    validateGitHubConfigurationPath(required(options, 'owner'), required(options, 'repo'));
-                }
-                else if (provider === 'gitea' || provider === 'gitlab') {
-                    const { repositoryApiBase } = await import('../platform/repository-inspect-transport.js');
-                    repositoryApiBase(provider, required(options, 'api-base'));
-                    validateRepositoryIdentityPath(provider, required(options, 'owner'), required(options, 'repo'));
-                }
-                else
-                    throw Error('--provider must be github, gitea or gitlab');
-            }
-            catch (error) {
-                throw new UsageError(error instanceof Error ? error.message : 'Invalid registration target');
-            }
-        }
-    }
-    const configurationListLimit = ['repo targets', 'repo plans'].includes(command) && options.has('limit')
-        ? nonnegativeInteger(required(options, 'limit'), 'limit')
-        : undefined;
-    if (configurationListLimit !== undefined && (configurationListLimit < 1 || configurationListLimit > 100))
-        throw new UsageError('--limit must be between 1 and 100');
-    if (configurationNetwork)
-        required(options, 'credential-profile');
-    if (command === 'repo preview') {
-        required(options, 'target');
-        required(options, 'profile');
-    }
-    if (['repo apply', 'repo reconcile', 'repo audit', 'repo plan'].includes(command))
-        required(options, 'plan');
-    if (command === 'repo guide') {
-        required(options, 'target');
-        required(options, 'branch');
-    }
-    if (command === 'publication register-target')
-        required(options, 'target-profile');
-    if (command === 'publication delegate') {
-        required(options, 'work');
-        required(options, 'target');
-        required(options, 'grant-profile');
-    }
-    if (command === 'publication prepare') {
-        required(options, 'target');
-        required(options, 'payload-file');
-    }
-    if (command === 'publication prepare-contribution-summary') {
-        required(options, 'resource');
-        required(options, 'revision-id');
-        required(options, 'target');
-    }
-    if (['publication dispatch', 'publication reconcile', 'publication inspect'].includes(command))
-        required(options, 'operation');
-    if (['publication dispatch', 'publication reconcile'].includes(command))
-        required(options, 'credential-profile');
-    const nativeLocal = ['local git', 'local prepare', 'local evidence', 'local candidate', 'local audit'].includes(command);
-    const effectProfile = nativeLocal ? undefined : effectsProfile(options);
-    if (nativeLocal && !isAbsolute(required(options, 'git-binary')))
-        throw new UsageError('--git-binary must be an absolute trusted executable');
-    const effectDelegations = integrationGrants(options.get('delegate-integrations'));
-    if (effectDelegations && !effectProfile)
-        throw new UsageError('Integration grants require an explicit Git profile');
-    if (command === 'effect register-target')
-        required(options, 'target-profile');
-    if (['effect delegate-integration', 'effect prepare-integration'].includes(command)) {
-        required(options, 'work');
-        required(options, 'target');
-    }
-    if (['effect dispatch', 'effect reconcile', 'effect inspect', 'merge inspect'].includes(command))
-        required(options, 'operation');
-    if (['effect register-target', 'effect prepare-integration', 'effect dispatch', 'effect reconcile'].includes(command) && !effectProfile)
-        throw new UsageError('Native effect entry requires explicit GIT options; use --help');
-    const effectLimit = ['effect delegate-integration', 'publication delegate'].includes(command)
-        ? nonnegativeInteger(required(options, 'operation-limit'), 'operation-limit')
-        : undefined;
-    if (effectLimit !== undefined && (effectLimit < 1 || effectLimit > 100))
-        throw new UsageError('--operation-limit must be between 1 and 100');
-    const effectScope = options.get('scope');
-    if (effectScope !== undefined && effectScope !== 'work' && effectScope !== 'delegation-lineage')
-        throw new UsageError('--scope must be work or delegation-lineage');
-    const effectMode = options.get('mode') ?? 'ordinary';
-    if (effectMode !== 'ordinary' && effectMode !== 'owner-override')
-        throw new UsageError('--mode must be ordinary or owner-override');
-    if (command.startsWith('work '))
-        required(options, 'work');
-    if (command === 'change prepare' || command === 'change start') {
-        required(options, 'project');
-        required(options, 'message');
-    }
-    if (['change activate', 'change inspect', 'change run', 'change resume', 'change replan', 'change extend-resolution', 'change refresh-criteria',
-        'change allowance', 'change configure-allowance'].includes(command))
-        required(options, 'work');
-    const developmentPolicy = command === 'change configure-allowance' ? {
-        version: 1 as const,
-        baseRepairs: nonnegativeInteger(required(options, 'base-repairs'), 'base-repairs'),
-        conditionalRepairs: nonnegativeInteger(required(options, 'conditional-repairs'), 'conditional-repairs'),
-        technicalReentries: nonnegativeInteger(required(options, 'technical-reentries'), 'technical-reentries'),
-        activeTimeMs: null, providerRequests: null, cost: 'unavailable' as const,
-    } : undefined;
-    if (developmentPolicy) {
-        required(options, 'reason');
-        if (!/^[a-f0-9]{64}$/u.test(required(options, 'fingerprint')))
-            throw new UsageError('--fingerprint must be the exact policy fingerprint from change allowance');
-        if (developmentPolicy.baseRepairs > maximumAllowance || developmentPolicy.conditionalRepairs > 1 ||
-            developmentPolicy.technicalReentries > maximumAllowance)
-            throw new UsageError(`Development policy requires --base-repairs and --technical-reentries 0..${maximumAllowance}, --conditional-repairs 0|1`);
-    }
-    if (command === 'change activate') {
-        required(options, 'epoch');
-        if (options.has('resume-cancelled') && !['true', 'false'].includes(required(options, 'resume-cancelled')))
-            throw new UsageError('--resume-cancelled must be true or false');
-    }
-    if (command === 'change refresh-criteria')
-        required(options, 'reason');
-    const resolutionLimit = boundedOption(options, 'resolution-limit');
-    const executionLimit = boundedOption(options, 'execution-limit');
-    const maximumSteps = boundedOption(options, 'maximum-steps');
-    if (command === 'local check') {
-        required(options, 'project');
-        required(options, 'command');
-    }
-    if (['local inspect', 'local protection', 'local protect', 'local git', 'local conventions', 'local configure', 'local prepare',
-        'local evidence', 'local candidate', 'local audit', 'local candidates', 'local candidate-check'].includes(command))
-        required(options, 'project');
-    if (['local evidence', 'local candidate'].includes(command))
-        required(options, 'work');
-    if (['local audit', 'local candidate-check'].includes(command))
-        required(options, 'candidate');
-    if (command === 'local audit')
-        required(options, 'commit');
-    const localRevision = command === 'local configure' ? nonnegativeInteger(required(options, 'revision'), 'revision') : undefined;
-    if (command === 'local configure' && !isAbsolute(required(options, 'profile')))
-        throw new UsageError('--profile must be an absolute private JSON file');
-    if (['local prepare', 'local candidate'].includes(command) && !isAbsolute(required(options, 'message-file')))
-        throw new UsageError('--message-file must be an absolute text file');
-    const protectionRevision = command === 'local protect' ? nonnegativeInteger(required(options, 'revision'), 'revision') : undefined;
-    if (command === 'local protect')
-        required(options, 'policy-profile');
-    if (command === 'conversation start') {
-        required(options, 'project');
-        required(options, 'message');
-    }
-    if (['conversation inspect', 'conversation parent', 'conversation project', 'conversation archive', 'conversation restore',
-        'conversation reclaim', 'conversation delete'].includes(command))
-        required(options, 'conversation');
-    const relationRevision = command === 'conversation parent' ? nonnegativeInteger(required(options, 'revision'), 'revision') : undefined;
-    const scopeGeneration = command === 'conversation project' ? nonnegativeInteger(required(options, 'generation'), 'generation') : undefined;
-    if (command === 'conversation project')
-        required(options, 'project');
-    const lifecycleGeneration = ['conversation archive', 'conversation restore', 'conversation reclaim', 'conversation delete'].includes(command)
-        ? nonnegativeInteger(required(options, 'generation'), 'generation')
-        : undefined;
-    const resourceMode = options.get('completed-resource-mode') ?? 'immediate';
-    if (!['immediate', 'finite'].includes(resourceMode))
-        throw new UsageError('completed-resource-mode must be immediate or finite');
-    const resourceIdleMs = options.has('completed-resource-idle-ms')
-        ? nonnegativeInteger(required(options, 'completed-resource-idle-ms'), 'completed-resource-idle-ms')
-        : 0;
-    const resourceLimit = options.has('completed-resource-limit')
-        ? nonnegativeInteger(required(options, 'completed-resource-limit'), 'completed-resource-limit')
-        : 0;
-    if (resourceIdleMs > 86400000 || resourceLimit > 16)
-        throw new UsageError('completed-resource-idle-ms requires0..86400000 and limit0..16');
-    const delegatedProjects = options.has('delegate-projects') ? required(options, 'delegate-projects').split(',') : undefined;
-    if (delegatedProjects && (delegatedProjects.some(id => !/^[A-Za-z0-9_-]{1,100}$/.test(id)) || new Set(delegatedProjects).size !== delegatedProjects.length))
-        throw new UsageError('--delegate-projects requires distinct registered IDs separated by commas');
-    const maxAssignments = options.has('max-assignments') ? nonnegativeInteger(required(options, 'max-assignments'), 'max-assignments') : undefined;
-    if (maxAssignments !== undefined && (maxAssignments < 1 || maxAssignments > 100))
-        throw new UsageError('--max-assignments must be between 1 and 100');
-    const completedViewLimit = options.has('completed-view-limit') ? nonnegativeInteger(required(options, 'completed-view-limit'), 'completed-view-limit') : 2;
-    const viewIdleGraceMs = options.has('view-idle-grace-ms') ? nonnegativeInteger(required(options, 'view-idle-grace-ms'), 'view-idle-grace-ms') : 60000;
-    if (completedViewLimit > 100)
-        throw new UsageError('--completed-view-limit must be between 0 and 100');
-    if (viewIdleGraceMs > 86400000)
-        throw new UsageError('--view-idle-grace-ms must be between 0 and 86400000');
-    if (command === 'conversation ui') {
-        if (options.has('project') && options.has('conversation'))
-            throw new UsageError('Select an existing --conversation or create with --project');
-        if (!process.stdin.isTTY || !process.stdout.isTTY)
-            throw new UsageError('Interactive conversation entry requires a terminal on stdin and stdout');
-    }
-    const cwd = options.get('cwd');
-    if (cwd !== undefined && cwd !== 'work' && cwd !== 'scratch')
-        throw new UsageError('--cwd must be work or scratch');
-    const epoch = options.has('epoch') ? nonnegativeInteger(required(options, 'epoch'), 'epoch') : undefined;
-    const isExtension = command === 'work extend' || command === 'change extend-resolution';
-    const additional = isExtension ? nonnegativeInteger(required(options, 'units'), 'units') : undefined;
-    if (isExtension) {
-        required(options, 'reason');
-        if (!additional)
-            throw new UsageError('--units must be a positive safe integer');
-    }
-    if (command === 'work resume' && options.has('command') && options.has('message'))
-        throw new UsageError('Resume accepts either --command or --message');
-    if (command === 'work resume' && options.has('command') && options.has('model-profile'))
-        throw new UsageError('A command resume does not accept a model profile');
-    const changeListLimit = command === 'change list' && options.has('limit') ? nonnegativeInteger(required(options, 'limit'), 'limit') : undefined;
-    if (changeListLimit !== undefined && (changeListLimit < 1 || changeListLimit > 100))
-        throw new UsageError('--limit must be between 1 and 100');
-    let profile = runtimeProfile(options);
-    const mergeListLimit = ['merge list', 'merge targets'].includes(command) && options.has('limit')
-        ? nonnegativeInteger(required(options, 'limit'), 'limit')
-        : undefined;
-    if (mergeListLimit !== undefined && (mergeListLimit < 1 || mergeListLimit > 100))
-        throw new UsageError('--limit must be between 1 and 100');
-    const integrationListLimit = ['effect list', 'effect targets'].includes(command) && options.has('limit')
-        ? nonnegativeInteger(required(options, 'limit'), 'limit')
-        : undefined;
-    if (integrationListLimit !== undefined && (integrationListLimit < 1 || integrationListLimit > 100))
-        throw new UsageError('--limit must be between1 and100');
-    const publicationListLimit = command === 'publication list' && options.has('limit') ? nonnegativeInteger(required(options, 'limit'), 'limit') : undefined;
-    if (publicationListLimit !== undefined && (publicationListLimit < 1 || publicationListLimit > 100))
-        throw new UsageError('--limit must be between1 and100');
-    const invocationRuntime = profile, launchMode = startupMode(command), managementOnly = launchMode !== 'full';
+    await validateSetup(invocation);
+    const { goalCriteria, requestedGoalEndpoint, turnLimit } = await goalOptions(invocation);
+    const {
+        repositoryProvider, inspection, configurationNetwork, applyRevision, mergeRegistrationRequest, contributionNetwork,
+        contributionNumber, contributionRevision, resourceIds, observedRegistration,
+    } = await repositoryOptions(invocation);
+    const { effectProfile, effectDelegations, mergeDelegations, effectLimit, effectScope, effectMode } = deliveryOptions(invocation);
+    const { developmentPolicy, resolutionLimit, executionLimit, maximumSteps } = changeOptions(invocation);
+    const { localRevision, protectionRevision } = localOptions(invocation);
+    const {
+        relationRevision, scopeGeneration, lifecycleGeneration, resourceMode, resourceIdleMs,
+        resourceLimit, delegatedProjects, maxAssignments, completedViewLimit, viewIdleGraceMs,
+    } = conversationOptions(invocation);
+    const { cwd, epoch, additional } = resumeOptions(invocation);
+    const pagination = paginationOptions(options);
+    const invocationRuntime = runtimeProfile(options);
+    const launchMode = startupMode(command, options.get('model-source')), managementOnly = launchMode === 'none' || launchMode === 'models';
+    const resumeWorkId = command === 'work resume' ? required(options, 'work') : undefined;
     let preparedStartup: import('../app/startup.js').PreparedStartup | undefined, startupDiagnostic: string | undefined, runtimeRouteVanished = false;
     const { openController, ControllerError } = await import('../controller/index.js');
     const controller = await openController({
         installationHome, sourceGitRoute,
-        completedResources: { mode: resourceMode as 'immediate' | 'finite', idleMs: resourceIdleMs, maxRetained: resourceLimit },
-        ...(profile ? { runtimeProfile: profile } : {}),
+        completedResources: { mode: resourceMode, idleMs: resourceIdleMs, maxRetained: resourceLimit },
+        ...(invocationRuntime ? { runtimeProfile: invocationRuntime } : {}),
         ...(effectProfile ? { effectsProfile: effectProfile } : {}), ...(effectDelegations ? { effectDelegations } : {}),
+        ...(mergeDelegations ? { mergeDelegations } : {}),
         ...(delegatedProjects !== undefined || maxAssignments !== undefined ? {
             interactionDelegation: {
                 ...(delegatedProjects === undefined ? {} : { projectIds: delegatedProjects }), ...(maxAssignments === undefined ? {} : { maxAssignments }),
             }
         } : {}),
     }, {
-        managementOnly, prepareStartup: async (context) => {
+        managementOnly, ...(resumeWorkId ? { resumeWorkId } : {}), prepareStartup: async (context) => {
             if (launchMode === 'none')
                 return {};
+            if (context.resumingLocalCheck && (options.has('model-profile') || options.has('message')))
+                throw new ControllerError('RESUME_KIND', 'Local command work cannot accept message/model overrides',
+                    'Resume with command only, or start a new conversation', resumeWorkId);
             const { prepareApplicationStartup, savedRuntimeRouteOnlyDefect } = await import('../app/startup.js');
             const { validateApplicationStartup } = await import('./application-startup.js');
             // The UI opens without a saved runtime whose Docker path vanished; the saved file is kept for automatic repair.
@@ -548,7 +162,10 @@ async function main(args: readonly string[]): Promise<number> {
             }
             try {
                 preparedStartup = await prepareApplicationStartup(context.installationHome, context.projectRoots,
-                    { ...(invocationRuntime ? { runtime: invocationRuntime } : {}), bridge: !options.has('model-profile'), ignoreRuntime: managementOnly });
+                    {
+                        ...(invocationRuntime ? { runtime: invocationRuntime } : {}),
+                        bridge: launchMode === 'runtime' || context.resumingLocalCheck ? 'inactive' : !options.has('model-profile'), ignoreRuntime: managementOnly
+                    });
                 await validateApplicationStartup(preparedStartup, context.installationHome);
                 return preparedStartup.configuration.runtime ? { runtimeProfile: preparedStartup.configuration.runtime } : {};
             }
@@ -565,9 +182,10 @@ async function main(args: readonly string[]): Promise<number> {
             }
         }
     });
-    profile = controller.options.runtimeProfile;
+    const profile = controller.options.runtimeProfile;
     const abort = new AbortController();
     const onSignal = () => abort.abort();
+    const checkCommand = () => abort.signal.throwIfAborted();
     // SDK dependencies may re-send a signal when no application handler remains.
     // Keep the handler throughout async teardown, including repeated signals.
     process.on('SIGINT', onSignal);
@@ -575,6 +193,10 @@ async function main(args: readonly string[]): Promise<number> {
     // Closing the terminal takes the same abort-and-close path, so close() still settles owned work.
     process.on('SIGHUP', onSignal);
     try {
+        const missing = delegatedProjects && controller.unregisteredDelegationProject();
+        if (missing !== undefined)
+            throw new UsageError('--delegate-projects includes an unregistered project: ' + missing +
+                '. Check gitjig project list in the same home and correct the list or register the project first.');
         if (['local check', 'conversation start', 'work resume', 'change start', 'change run', 'change resume', 'change replan',
             'effect prepare-integration'].includes(command) && !profile)
             throw new UsageError('Execution requires saved setup or complete RUNTIME options; use setup inspect or --help.');
@@ -582,7 +204,7 @@ async function main(args: readonly string[]): Promise<number> {
         await adoptApplicationStartup(preparedStartup, controller, runtimeEnvironment);
         let mergeRegistrationFingerprint: string | undefined;
         const freshMergeRegistration = () => {
-            abort.signal.throwIfAborted();
+            checkCommand();
             if (!mergeRegistrationRequest || controller.inspectMergeRegistration(mergeRegistrationRequest).fingerprint !== mergeRegistrationFingerprint)
                 throw Error('Original PR registration operands changed; inspect their current retained identities before retrying');
         };
@@ -596,23 +218,48 @@ async function main(args: readonly string[]): Promise<number> {
         if (contributionNetwork)
             controller.configureContributionReader(await githubCredential(required(options, 'credential-profile'),
                 controller.listProjects().map(project => project.sourceRoot)));
+        const selectedRepository = command === 'repo guide' || command === 'repo preview'
+            ? controller.inspectRepositoryConfigurationTarget(required(options, 'target')) : undefined;
+        if (selectedRepository?.state === 'UNAVAILABLE') throw Error(selectedRepository.reason);
+        const currentRepositoryId = () => {
+            checkCommand();
+            if (!selectedRepository || !sameJson(selectedRepository, controller.inspectRepositoryConfigurationTarget(selectedRepository.targetId)))
+                throw Error('Selected repository target changed. Inspect registered targets before continuing.');
+            return selectedRepository.targetId;
+        };
         if (configurationNetwork) {
-            await controller.configureRepositoryConfigurationCredential(await githubCredential(required(options, 'credential-profile'),
-                controller.listProjects().map(project => project.sourceRoot)));
+            if (command === 'repo guide' && selectedRepository) {
+                const { isRepositoryGuidanceBranch } = await import('../platform/repository-identity.js');
+                if (!isRepositoryGuidanceBranch(required(options, 'branch'), selectedRepository.target))
+                    throw new UsageError('--branch requires one literal branch name within the provider limit, up to 1024 characters');
+            }
+            const credential = await githubCredential(required(options, 'credential-profile'),
+                controller.listProjects().map(project => project.sourceRoot));
+            checkCommand();
+            controller.configureRepositoryConfigurationCredential(credential);
         }
         if ((command.startsWith('publication ') || command === 'conversation ui') && options.has('credential-profile')) {
             const credential = await githubCredential(required(options, 'credential-profile'), controller.listProjects().map(project => project.sourceRoot));
+            checkCommand();
             await controller.configurePublicationCredential(credential);
             if (command === 'conversation ui') {
+                checkCommand();
                 if (effectProfile)
                     controller.configureHostedIntegrationCredential(credential);
                 controller.configureContributionReader(credential);
-                controller.startContributionRefresh();
             }
         }
         if (['effect register-target', 'effect prepare-integration', 'effect dispatch', 'effect reconcile'].includes(command) && options.has('credential-profile')) {
             controller.configureHostedIntegrationCredential(await githubCredential(required(options, 'credential-profile'),
                 controller.listProjects().map(project => project.sourceRoot)));
+        }
+        const handoffCredential = () => githubCredential(required(options, 'pr-handoff-credential-profile'),
+            controller.listProjects().map(project => project.sourceRoot), 'GitHub PR handoff credential profile');
+        if (command === 'conversation ui' && options.has('pr-handoff-credential-profile')) {
+            checkCommand();
+            const credential = await handoffCredential();
+            checkCommand();
+            controller.configureMergeCredential(credential);
         }
         if (['conversation ui', 'change activate'].includes(command) && options.has('delegate-publications')) {
             const { readPublicationDelegations } = await import('./publication-profile.js');
@@ -655,19 +302,58 @@ async function main(args: readonly string[]): Promise<number> {
             return controller.retainedWorkModelOperation(workId,
                 await selectControllerModel(required(options, 'model-profile'), controller, runtimeEnvironment));
         };
+        const withGoalInputs = (goal: ReturnType<typeof controller.inspectGoal>) => {
+            if (['COMPLETED', 'CANCELLED'].includes(goal.state)) return goal;
+            // The goal's own continuation pointer does not include a newly saved owner answer.
+            try {
+                const pending = controller.pendingGoalInput(goal.goalId);
+                if (pending.length) return { ...goal, pendingConversationInputIds: pending.map(input => input.inputId) };
+            } catch {
+                return { ...goal, conversationInputHold: 'The original conversation queue cannot be verified' };
+            }
+            if (goal.state !== 'WAITING_INPUT') return goal;
+            try {
+                const question = controller.inspectGoalOwnerInput(goal.conversationId);
+                if (question?.goalId === goal.goalId && question.revision === goal.revision)
+                    return { ...goal, ownerQuestion: { attemptId: question.attemptId, fingerprint: question.fingerprint } };
+                return goal;
+            } catch (error) {
+                if (!(error instanceof ControllerError) || error.code !== 'GOAL_OWNER_INPUT_UNAVAILABLE') throw error;
+                return { ...goal, ownerQuestionHold: error.message };
+            }
+        };
+        if (command !== 'goal run' && command !== 'goal resume')
+            checkCommand();
         switch (command) {
             case 'goal list':
                 result = controller.listGoals();
                 break;
-            case 'goal inspect':
-                result = controller.inspectGoal(required(options, 'goal'));
+            case 'goal inspect': {
+                const goal = withGoalInputs(controller.inspectGoal(required(options, 'goal')));
+                const startupGrants = controller.inspectGoalStartupGrants(goal.goalId);
+                result = startupGrants ? { ...goal, startupGrants } : goal;
                 break;
+            }
+            case 'goal answer': {
+                const goal = controller.inspectGoal(required(options, 'goal'));
+                const question = controller.inspectGoalOwnerInput(goal.conversationId);
+                if (question?.goalId !== goal.goalId || question.revision !== nonnegativeInteger(required(options, 'revision'), 'revision') ||
+                    question.fingerprint !== required(options, 'fingerprint'))
+                    throw new ControllerError('GOAL_OWNER_INPUT_CHANGED', 'This goal is no longer waiting for that answer',
+                        'Inspect the current goal and queued conversation inputs before answering');
+                const { generation } = controller.inspectConversation(question.conversationId);
+                const receipt = await controller.queueConversationInputWithContext({
+                    conversationId: question.conversationId, expectedGeneration: generation,
+                    text: required(options, 'message'), mode: 'idle'
+                }, abort.signal, 'retain', false, question);
+                result = { goalId: goal.goalId, revision: goal.revision, attemptId: question.attemptId, ...receipt };
+                break;
+            }
             case 'goal create':
                 result = controller.createGoal({
                     endpoint: requestedGoalEndpoint!, conversationId: required(options, 'conversation'),
-                    objective: required(options, 'objective'), criteria: goalCriteria!, ...(options.has('turn-limit')
-                        ? { turnLimit: nonnegativeInteger(required(options, 'turn-limit'), 'turn-limit') }
-                        : {})
+                    objective: required(options, 'objective'), criteria: goalCriteria!,
+                    ...(turnLimit !== undefined ? { turnLimit } : {})
                 });
                 break;
             case 'goal revise':
@@ -683,6 +369,20 @@ async function main(args: readonly string[]): Promise<number> {
                     expectedRevision: nonnegativeInteger(required(options, 'revision'), 'revision'),
                     units: nonnegativeInteger(required(options, 'units'), 'units'), reason: required(options, 'reason')
                 });
+                break;
+            case 'goal skip-retry':
+                result = await controller.skipGoalRetry({
+                    goalId: required(options, 'goal'),
+                    expectedRevision: nonnegativeInteger(required(options, 'revision'), 'revision'),
+                    fingerprint: required(options, 'fingerprint')
+                }, checkCommand);
+                break;
+            case 'goal restore-scope':
+                result = await controller.restoreGoalScope({
+                    goalId: required(options, 'goal'),
+                    expectedRevision: nonnegativeInteger(required(options, 'revision'), 'revision'),
+                    expectedGeneration: nonnegativeInteger(required(options, 'generation'), 'generation')
+                }, checkCommand);
                 break;
             case 'goal reopen':
                 result = controller.reopenGoal({
@@ -700,16 +400,45 @@ async function main(args: readonly string[]): Promise<number> {
                 break;
             case 'goal run':
             case 'goal resume': {
-                const goal = controller.inspectGoal(required(options, 'goal'));
+                const selection = {
+                    goalId: required(options, 'goal'),
+                    expectedRevision: nonnegativeInteger(required(options, 'revision'), 'revision'),
+                    ...(options.has('input') ? { reconcileInputId: required(options, 'input') } : {})
+                };
+                if (abort.signal.aborted) {
+                    result = controller.inspectGoal(selection.goalId);
+                    break;
+                }
+                const { conversationId, exhausted } = controller.checkGoalStart(selection);
+                const checkGrantEntry = () => {
+                    if (effectDelegations || mergeDelegations) controller.assertGoalGrantEntry(selection.goalId, selection.expectedRevision);
+                };
+                checkGrantEntry();
+                if (exhausted) {
+                    result = withGoalInputs(controller.inspectGoal(selection.goalId));
+                    break;
+                }
+                if (options.has('credential-profile')) {
+                    const credential = await githubCredential(required(options, 'credential-profile'),
+                        controller.listProjects().map(project => project.sourceRoot), 'GitHub branch credential profile');
+                    if (abort.signal.aborted) { result = controller.inspectGoal(selection.goalId); break; }
+                    controller.configureHostedIntegrationCredential(credential);
+                }
+                if (options.has('pr-handoff-credential-profile')) {
+                    const credential = await handoffCredential();
+                    if (abort.signal.aborted) { result = controller.inspectGoal(selection.goalId); break; }
+                    controller.configureMergeCredential(credential);
+                }
                 const models = await appModels();
                 const request = options.has('model-profile')
                     ? { model: await (await import('./selected-model.js')).selectControllerModel(required(options, 'model-profile'), controller, runtimeEnvironment) }
-                    : models.conversationOperation(goal.conversationId);
-                const started = controller.startGoal({
-                    goalId: goal.goalId,
-                    expectedRevision: nonnegativeInteger(required(options, 'revision'), 'revision'), ...request,
-                    ...(options.has('input') ? { reconcileInputId: required(options, 'input') } : {})
-                });
+                    : models.conversationOperation(conversationId);
+                if (abort.signal.aborted) {
+                    result = controller.inspectGoal(selection.goalId);
+                    break;
+                }
+                checkGrantEntry();
+                const started = controller.startGoal({ ...selection, ...request });
                 // A failed interrupt ends the wait through the ordinary error path so close() still quiesces; never an unhandled rejection.
                 let interruptFailed: (error: unknown) => void = () => {};
                 const failed = new Promise<never>((_, reject) => { interruptFailed = reject; });
@@ -719,7 +448,7 @@ async function main(args: readonly string[]): Promise<number> {
                 if (abort.signal.aborted)
                     interrupt();
                 try {
-                    result = await Promise.race([controller.waitGoal(started.goalId), failed]);
+                    result = withGoalInputs(await Promise.race([controller.waitGoal(started.goalId), failed]));
                 }
                 finally {
                     abort.signal.removeEventListener('abort', interrupt);
@@ -734,13 +463,16 @@ async function main(args: readonly string[]): Promise<number> {
             case 'setup inspect':
                 result = await startup.inspect();
                 break;
-            case 'setup clear':
-                result = await startup.clear();
+            case 'setup check-runtime':
+                result = await startup.checkSavedRuntime(abort.signal);
                 break;
+            case 'setup clear':
             case 'setup save': {
-                const { readOwnerJson } = await import('../app/owner-json.js');
-                result = await startup.save(await readOwnerJson(required(options, 'file'),
-                    controller.listProjects().map(project => project.sourceRoot), 'Startup setup', 128 * 1024));
+                const edit = await startup.prepareEdit();
+                const value = command === 'setup clear' ? { version: 1 }
+                    : await (await import('../app/owner-json.js')).readOwnerJson(required(options, 'file'),
+                        controller.listProjects().map(project => project.sourceRoot), 'Startup setup', 128 * 1024);
+                result = await edit.save(value, checkCommand);
                 break;
             }
             case 'models roles':
@@ -753,7 +485,7 @@ async function main(args: readonly string[]): Promise<number> {
                     const thinking = options.get('thinking') as import('@earendil-works/pi-ai').ModelThinkingLevel | undefined;
                     await models.setRole(role, command === 'models role-reset'
                         ? null
-                        : await models.choice(required(options, 'provider'), required(options, 'model'), thinking));
+                        : await models.choice(required(options, 'provider'), required(options, 'model'), thinking), checkCommand);
                 }
                 const preferences = models.rolePreferences();
                 result = applicationModelRoles.map(role => ({ role, selection: preferences[role] ?? { kind: 'inherited-work-baseline' } }));
@@ -792,7 +524,7 @@ async function main(args: readonly string[]): Promise<number> {
                     result = { ...listing, routes: [{ provider: 'claude-bridge', status }], verification };
                 }
                 else if (command === 'models default')
-                    result = await accounts.setDefault(required(options, 'provider'), required(options, 'model'));
+                    result = await accounts.setDefault(required(options, 'provider'), required(options, 'model'), checkCommand);
                 else if (command === 'models scope') {
                     let patterns: unknown;
                     try {
@@ -803,7 +535,7 @@ async function main(args: readonly string[]): Promise<number> {
                     }
                     if (!Array.isArray(patterns) || !patterns.every(pattern => typeof pattern === 'string'))
                         throw new UsageError('--patterns requires a JSON array of model patterns');
-                    result = await accounts.setScope(patterns);
+                    result = await accounts.setScope(patterns, checkCommand);
                 }
                 else {
                     const { readOwnerJson } = await import('../app/owner-json.js');
@@ -811,7 +543,7 @@ async function main(args: readonly string[]): Promise<number> {
                         'Model configuration', 128 * 1024);
                     if (!isRecord(candidate))
                         throw new UsageError('Model configuration requires a JSON object');
-                    result = await accounts.configure(candidate);
+                    result = await accounts.configure(candidate, checkCommand);
                 }
                 break;
             }
@@ -820,6 +552,7 @@ async function main(args: readonly string[]): Promise<number> {
             case 'settings approve-project': {
                 const { ApplicationSettings } = await import('../app/settings.js');
                 const settings = ApplicationSettings.open(controller);
+                checkCommand();
                 if (command === 'settings approve-project')
                     settings.approveProject(required(options, 'project'));
                 if (command === 'settings set') {
@@ -832,7 +565,7 @@ async function main(args: readonly string[]): Promise<number> {
                     }
                     result = {
                         savedScope: 'application', activeExecutionChanged: false,
-                        settings: await settings.setPreference(required(options, 'key'), value)
+                        settings: await settings.setPreference(required(options, 'key'), value, checkCommand)
                     };
                 }
                 else
@@ -856,9 +589,18 @@ async function main(args: readonly string[]): Promise<number> {
                 },
                     abort.signal);
                 break;
-            case 'repo refresh':
-                result = await controller.refreshContributions({ ...resourceIds ? { resourceIds } : {}, signal: abort.signal });
+            case 'repo refresh': {
+                const catalogue = resourceIds ? [] : controller.listTrackedResources().resources;
+                const rows = await controller.refreshContributions({ ...resourceIds ? { resourceIds } : {}, signal: abort.signal });
+                const attempted = new Set(rows.map(row => row.resourceId));
+                result = [...rows, ...catalogue.filter(row => !attempted.has(row.resourceId)).map(row => ({
+                    resourceId: row.resourceId,
+                    state: 'deferred',
+                    reason: row.state === 'UNAVAILABLE' ? row.reason :
+                        'Outside this refresh round. Select this ID with repo refresh --resources to read it.'
+                }))];
                 break;
+            }
             case 'repo resources':
                 result = controller.listTrackedResources();
                 break;
@@ -885,6 +627,7 @@ async function main(args: readonly string[]): Promise<number> {
                             apiBase: required(options, 'api-base')
                         },
                             input);
+                    checkCommand();
                     result = {
                         ...controller.registerRepositoryConfigurationTarget({ target }), target,
                         scope: 'Observed identity registration only; no write permission or agent standing is established'
@@ -892,28 +635,26 @@ async function main(args: readonly string[]): Promise<number> {
                 }
                 else {
                     const { readConfigurationTarget } = await import('./configuration-profile.js');
-                    result = controller.registerRepositoryConfigurationTarget({ target: await readConfigurationTarget(required(options, 'target-profile'), roots) });
+                    const target = await readConfigurationTarget(required(options, 'target-profile'), roots);
+                    checkCommand();
+                    result = controller.registerRepositoryConfigurationTarget({ target });
                 }
                 break;
             }
             case 'repo targets':
-                result = controller.listRepositoryConfigurationTargets({
-                    ...configurationListLimit !== undefined ? { limit: configurationListLimit } : {},
-                    ...options.has('before') ? { before: required(options, 'before') } : {}
-                });
+                result = controller.listRepositoryConfigurationTargets(pagination);
                 break;
             case 'repo plans':
                 result = controller.listRepositoryConfigurationPlans({
-                    ...configurationListLimit !== undefined ? { limit: configurationListLimit } : {},
-                    ...options.has('before') ? { before: required(options, 'before') } : {},
-                    ...options.has('target') ? { targetId: required(options, 'target') } : {}
+                    ...pagination,
+                    ...(options.has('target') ? { targetId: required(options, 'target') } : {})
                 });
                 break;
             case 'repo preview': {
                 const { readConfigurationProfile } = await import('./configuration-profile.js');
+                const profile = await readConfigurationProfile(required(options, 'profile'), controller.listProjects().map(project => project.sourceRoot));
                 result = await controller.previewRepositoryConfiguration({
-                    targetId: required(options, 'target'),
-                    profile: await readConfigurationProfile(required(options, 'profile'), controller.listProjects().map(project => project.sourceRoot)),
+                    targetId: currentRepositoryId(), profile,
                     ...(options.has('continuation-plan') ? { continuationPlanId: required(options, 'continuation-plan') } : {}),
                     ...(options.has('owned-creation-operation')
                         ? { ownedCreationOperationId: required(options, 'owned-creation-operation') }
@@ -923,7 +664,10 @@ async function main(args: readonly string[]): Promise<number> {
                 break;
             }
             case 'repo apply':
-                result = await controller.applyRepositoryConfiguration({ planId: required(options, 'plan'), signal: abort.signal });
+                result = await controller.applyRepositoryConfiguration({
+                    planId: required(options, 'plan'), signal: abort.signal,
+                    ...applyRevision === undefined ? {} : { expectedRevision: applyRevision }
+                });
                 break;
             case 'repo reconcile':
                 result = await controller.reconcileRepositoryConfiguration({ planId: required(options, 'plan'), signal: abort.signal });
@@ -933,7 +677,7 @@ async function main(args: readonly string[]): Promise<number> {
                 break;
             case 'repo guide':
                 result = await controller.guideRepositoryConfiguration({
-                    targetId: required(options, 'target'), branch: required(options, 'branch'),
+                    targetId: currentRepositoryId(), branch: required(options, 'branch'),
                     signal: abort.signal
                 });
                 break;
@@ -943,43 +687,34 @@ async function main(args: readonly string[]): Promise<number> {
             case 'repo inspect': {
                 const credential = await githubCredential(required(options, 'credential-profile'),
                     controller.listProjects().map(project => project.sourceRoot), 'Repository credential profile');
-                if (repositoryProvider !== 'github') {
-                    const { openRepositoryInspector } = await import('../platform/repository-inspect.js');
-                    const client = openRepositoryInspector({
-                        provider: repositoryProvider as 'gitea' | 'gitlab',
-                        apiBase: required(options, 'api-base'), token: credential.token
-                    });
-                    result = await client.inspect({
-                        owner: required(options, 'owner'), repository: required(options, 'repo'),
-                        ...(options.has('branch') ? { branch: required(options, 'branch') } : {}), signal: abort.signal
-                    });
-                    break;
-                }
-                const { openGitHubReadClient } = await import('../platform/github.js');
-                const { inspectGitHubRepository } = await import('../platform/github-inspect.js');
-                const client = openGitHubReadClient({ token: credential.token });
-                result = await inspectGitHubRepository(client, required(options, 'owner'), required(options, 'repo'), options.get('branch'), abort.signal);
+                const { inspectRepository } = await import('../platform/repository-observation.js');
+                result = await inspectRepository(inspection!, credential.token, abort.signal);
                 break;
             }
             case 'publication register-target': {
                 const { readPublicationTarget } = await import('./publication-profile.js');
-                result = await controller.registerPublicationTarget(await readPublicationTarget(required(options, 'target-profile'),
-                    controller.listProjects().map(project => project.sourceRoot)));
+                const target = await readPublicationTarget(required(options, 'target-profile'), controller.listProjects().map(project => project.sourceRoot));
+                checkCommand();
+                result = controller.registerPublicationTarget(target);
                 break;
             }
             case 'publication delegate': {
                 const { readPublicationGrant } = await import('./publication-profile.js');
-                result = await controller.delegatePublication({
+                const grant = {
                     workId: required(options, 'work'), targetId: required(options, 'target'), operationLimit: effectLimit!,
                     ...await readPublicationGrant(required(options, 'grant-profile'), controller.listProjects().map(project => project.sourceRoot)),
                     ...(effectScope ? { scope: effectScope } : {}),
-                });
+                };
+                checkCommand();
+                result = controller.delegatePublication(grant);
                 break;
             }
             case 'publication prepare': {
                 const { readPublicationAction } = await import('./publication-profile.js');
+                const targetId = required(options, 'target'), action = await readPublicationAction(required(options, 'payload-file'));
+                checkCommand();
                 result = await controller.prepareOwnerPublication({
-                    targetId: required(options, 'target'), action: await readPublicationAction(required(options, 'payload-file')),
+                    targetId, action,
                     ...(options.has('work') ? { workId: required(options, 'work') } : {}),
                     ...(options.has('operation') ? { operationId: required(options, 'operation') } : {}), signal: abort.signal
                 });
@@ -999,10 +734,7 @@ async function main(args: readonly string[]): Promise<number> {
                 result = await controller.reconcilePublication({ operationId: required(options, 'operation'), signal: abort.signal });
                 break;
             case 'publication list':
-                result = controller.listPublications({
-                    ...publicationListLimit === undefined ? {} : { limit: publicationListLimit },
-                    ...options.has('before') ? { before: required(options, 'before') } : {}
-                });
+                result = controller.listPublications(pagination);
                 break;
             case 'publication inspect': {
                 const retained = controller.inspectRetainedPublication(required(options, 'operation'));
@@ -1017,10 +749,10 @@ async function main(args: readonly string[]): Promise<number> {
                 if ('kind' in target) {
                     required(options, 'credential-profile');
                     const { kind: _kind, ...hosted } = target;
-                    result = await controller.registerHostedIntegrationTarget(hosted);
+                    result = await controller.registerHostedIntegrationTarget(hosted, { signal: abort.signal });
                 }
                 else {
-                    result = await controller.registerLocalTarget(target);
+                    result = await controller.registerLocalTarget(target, { signal: abort.signal });
                 }
                 break;
             }
@@ -1031,10 +763,7 @@ async function main(args: readonly string[]): Promise<number> {
                 });
                 break;
             case 'effect targets':
-                result = controller.listIntegrationTargets({
-                    ...integrationListLimit === undefined ? {} : { limit: integrationListLimit },
-                    ...options.has('before') ? { before: required(options, 'before') } : {}
-                });
+                result = controller.listIntegrationTargets(pagination);
                 break;
             case 'effect target-inspect':
                 result = controller.inspectIntegrationTarget(required(options, 'target'));
@@ -1043,16 +772,10 @@ async function main(args: readonly string[]): Promise<number> {
                 result = await controller.registerMergeTarget(mergeRegistrationRequest!, abort.signal, freshMergeRegistration);
                 break;
             case 'merge list':
-                result = controller.listMerges({
-                    ...mergeListLimit === undefined ? {} : { limit: mergeListLimit },
-                    ...options.has('before') ? { before: required(options, 'before') } : {}
-                });
+                result = controller.listMerges(pagination);
                 break;
             case 'merge targets':
-                result = controller.listMergeTargets({
-                    ...mergeListLimit === undefined ? {} : { limit: mergeListLimit },
-                    ...options.has('before') ? { before: required(options, 'before') } : {}
-                });
+                result = controller.listMergeTargets(pagination);
                 break;
             case 'merge target-inspect':
                 result = controller.inspectMergeTarget(required(options, 'target'));
@@ -1065,10 +788,7 @@ async function main(args: readonly string[]): Promise<number> {
                 break;
             }
             case 'effect list':
-                result = controller.listIntegrations({
-                    ...integrationListLimit === undefined ? {} : { limit: integrationListLimit },
-                    ...options.has('before') ? { before: required(options, 'before') } : {}
-                });
+                result = controller.listIntegrations(pagination);
                 break;
             case 'effect inspect': {
                 const retained = controller.inspectRetainedIntegration(required(options, 'operation'));
@@ -1103,6 +823,12 @@ async function main(args: readonly string[]): Promise<number> {
                     inputCapacity: controller.inspectConversationInputCapacity(required(options, 'conversation'))
                 };
                 break;
+            case 'conversation inputs':
+                result = controller.inspectConversationInputs(required(options, 'conversation')).map(input => ({
+                    inputId: input.inputId, state: input.state, text: input.text, workId: input.workId, replyWorkId: input.replyWorkId, runId: input.runId,
+                    goalId: input.unfinishedGoalId, failure: input.failure, explanation: input.explanation, blockingWorkIds: input.blockingWorkIds
+                }));
+                break;
             case 'conversation parent':
                 result = controller.setConversationParent({
                     childId: required(options, 'conversation'), parentId: options.get('parent') ?? null,
@@ -1133,21 +859,23 @@ async function main(args: readonly string[]): Promise<number> {
             case 'conversation ui': {
                 const { selectControllerModel } = await import('./selected-model.js');
                 const { ApplicationModels } = await import('../app/models.js');
+                checkCommand();
                 const models = new ApplicationModels(controller);
                 models.install({ resumeAuthorized: false });
                 const model = options.has('model-profile')
-                    ? await selectControllerModel(required(options, 'model-profile'), controller, runtimeEnvironment)
+                    ? await selectControllerModel(required(options, 'model-profile'), controller, runtimeEnvironment, abort.signal)
                     : undefined;
+                const { startConversationUI } = await import('../ui/index.js');
+                checkCommand();
                 const retained = !options.has('conversation') && !options.has('project') && !model ? controller.inspectConversationEntry() : undefined;
                 const conversationId = options.has('conversation')
                     ? controller.inspectConversation(required(options, 'conversation')).conversationId
                     : retained?.conversationId ?? (model
                         ? controller.createConversation({ projectId: options.get('project') ?? null })
-                        : await models.newConversation({ projectId: options.get('project') ?? null })).conversationId;
+                        : await models.newConversation({ projectId: options.get('project') ?? null }, checkCommand)).conversationId;
                 const choice = controller.getConversationModelChoice(conversationId);
                 if (model && (choice.kind === 'managed' || choice.kind === 'legacy-external' && !matchesExternalModel(choice, model)))
                     throw new UsageError('Existing conversation model differs from --model-profile; omit the profile to inspect or supply its matching external profile');
-                const { startConversationUI } = await import('../ui/index.js');
                 let resetRequest: {
                     handoff: import('../ui/reset-commands.js').ResetHandoff;
                     locale: import('../ui/i18n.js').UiLocale;
@@ -1158,6 +886,7 @@ async function main(args: readonly string[]): Promise<number> {
                     initialDirectory, operatorClaude, restartArguments, onReset: (handoff, locale, conversation) => {
                         resetRequest = { handoff, locale, conversation, continuation: startup.continuationArguments(restartArguments) };
                     }, controller, ...(model ? { model } : {}), models, conversationId, signal: abort.signal,
+                    ...(options.has('credential-profile') ? { onStart: () => controller.startContributionRefresh() } : {}),
                     ...(options.has('command-key') ? { commandKey: options.get('command-key') as CommandKey } : {}),
                     ...(retained ? { restoreView: true } : {}),
                     ...(runtimeRouteVanished ? { runtimeRouteVanished: true } : {}),
@@ -1181,12 +910,13 @@ async function main(args: readonly string[]): Promise<number> {
             case 'change list':
                 result = controller.listChanges({
                     ...(options.has('project') ? { projectId: required(options, 'project') } : {}),
-                    ...(changeListLimit === undefined ? {} : { limit: changeListLimit }),
-                    ...(options.has('before') ? { before: required(options, 'before') } : {})
+                    ...pagination,
                 });
                 break;
             case 'change inspect':
-                result = await controller.inspectChange(required(options, 'work'));
+                result = options.has('rules')
+                    ? controller.inspectChangeCriteriaRefresh(required(options, 'work'))
+                    : await controller.inspectChange(required(options, 'work'));
                 break;
             case 'change allowance':
                 result = controller.inspectChangeDevelopmentAllowance(required(options, 'work'));
@@ -1201,8 +931,9 @@ async function main(args: readonly string[]): Promise<number> {
             case 'change refresh-criteria':
                 result = await controller.refreshChangeCriteria({
                     workId: required(options, 'work'), reason: required(options, 'reason'),
+                    ...(options.has('fingerprint') ? { expectedFingerprint: required(options, 'fingerprint') } : {}),
                     ...epoch !== undefined ? { expectedEpoch: epoch } : {}
-                });
+                }, checkCommand);
                 break;
             case 'change extend-resolution':
                 result = await controller.extendResolutionAllowance({
@@ -1211,13 +942,14 @@ async function main(args: readonly string[]): Promise<number> {
                 });
                 break;
             case 'change prepare': {
+                const directory = controller.changeCaptureDirectory({ projectId: required(options, 'project') });
                 const baseline = options.get('model-source') === 'application' ? await newApplicationBaseline(required(options, 'project')) : undefined;
                 result = {
                     ...await controller.beginChange({
                         projectId: required(options, 'project'), request: required(options, 'message'), signal: abort.signal,
                         ...(baseline ? { applicationModelBaseline: baseline } : {}),
                         ...(resolutionLimit === undefined ? {} : { resolutionLimit }), ...(executionLimit === undefined ? {} : { executionLimit }),
-                    }), modelSource: baseline ? 'application' : 'explicit-profile-required'
+                    }, directory), modelSource: baseline ? 'application' : 'explicit-profile-required'
                 };
                 break;
             }
@@ -1229,6 +961,8 @@ async function main(args: readonly string[]): Promise<number> {
             case 'change run':
             case 'change resume': {
                 let operation: import('../controller/change-types.js').ChangeOperation;
+                const directory = controller.changeCaptureDirectory(command === 'change start'
+                    ? { projectId: required(options, 'project') } : { workId: required(options, 'work') });
                 if (command === 'change start') {
                     const baseline = options.has('model-profile') ? undefined : await newApplicationBaseline(required(options, 'project'));
                     // Preserve explicit profile admission before creating work on that legacy route.
@@ -1240,16 +974,20 @@ async function main(args: readonly string[]): Promise<number> {
                         projectId: required(options, 'project'), request: required(options, 'message'), signal: abort.signal,
                         ...(baseline ? { applicationModelBaseline: baseline } : {}),
                         ...(resolutionLimit === undefined ? {} : { resolutionLimit }), ...(executionLimit === undefined ? {} : { executionLimit }),
-                    });
+                    }, directory);
+                    if (!work.baseVersion) {
+                        result = work;
+                        break;
+                    }
                     operation = model ? { workId: work.workId, model } : (await appModels()).workOperation(work.workId);
                 }
                 else
                     operation = await retainedChangeOperation(required(options, 'work'));
-                result = await controller.driveChange({ ...operation, signal: abort.signal, ...(maximumSteps === undefined ? {} : { maximumSteps }) });
+                result = await controller.driveChange({ ...operation, signal: abort.signal, ...(maximumSteps === undefined ? {} : { maximumSteps }) }, directory);
                 break;
             }
             case 'project register':
-                result = await controller.registerProject({ id: required(options, 'id'), sourceRoot: required(options, 'root') });
+                result = await controller.registerProject({ id: required(options, 'id'), sourceRoot: required(options, 'root') }, checkCommand);
                 break;
             case 'project list':
                 result = await controller.listProjects();
@@ -1279,7 +1017,7 @@ async function main(args: readonly string[]): Promise<number> {
                     result = await controller.setProjectProtection({
                         projectId, expectedRevision: protectionRevision!,
                         ...await readProtectionProfile(required(options, 'policy-profile'), controller.listProjects().map(project => project.sourceRoot))
-                    });
+                    }, abort.signal);
                 }
                 break;
             }
@@ -1319,6 +1057,7 @@ async function main(args: readonly string[]): Promise<number> {
                     const { readOwnerJson } = await import('../app/owner-json.js');
                     const value = await readOwnerJson(required(options, 'profile'), controller.listProjects().map(p => p.sourceRoot),
                         'Local convention profile', 32 * 1024);
+                    checkCommand();
                     result = conventions.set(projectId, localRevision!, value);
                 }
                 else {
@@ -1333,7 +1072,7 @@ async function main(args: readonly string[]): Promise<number> {
             }
             case 'local candidates': {
                 const { listLocalCandidates } = await import('../controller/local-candidate.js');
-                result = listLocalCandidates(controller, required(options, 'project'));
+                result = listLocalCandidates(controller, required(options, 'project'), pagination);
                 break;
             }
             case 'local candidate-check': {
@@ -1416,66 +1155,7 @@ async function main(args: readonly string[]): Promise<number> {
         if (startupDiagnostic && command.startsWith('models ') && result && typeof result === 'object')
             result = { ...result, startupDiagnostic };
         console.log(JSON.stringify(changeCommandResult(command, result, options.has('details'), installationHome), null, 2));
-        if (command === 'goal run' || command === 'goal resume')
-            return (result as {
-                state: string;
-            }).state === 'COMPLETED' ? 0 : abort.signal.aborted ? 130 : 2;
-        if (command === 'repo summary')
-            return (result as {
-                complete: boolean;
-            }).complete ? 0 : 2;
-        if (command === 'repo refresh')
-            return (result as {
-                state: string;
-                view?: {
-                    missing: readonly string[];
-                };
-            }[]).every(item => item.state === 'observed' && !item.view?.missing.length) ? 0 : 2;
-        if (command === 'repo preview')
-            return (result as RepositoryConfigurationView).phase === 'PREVIEWED' && !(result as RepositoryConfigurationView).blocked.length ? 0 : 2;
-        if (command === 'repo apply' || command === 'repo reconcile')
-            return (result as RepositoryConfigurationView).phase === 'CONFIRMED' && !(result as RepositoryConfigurationView).blocked.length ? 0 : 2;
-        if (command === 'repo audit')
-            return (result as RepositoryConfigurationAudit).complete ? 0 : 2;
-        if (command === 'repo inspect')
-            return repositoryProvider === 'github' || (result as {
-                status: string;
-            }).status === 'OBSERVED' ? 0 : 1;
-        if (command.startsWith('repo '))
-            return 0;
-        if (command === 'publication prepare' || command === 'publication prepare-contribution-summary')
-            return (result as PublicationView).phase === 'RESERVED' && !(result as PublicationView).blocked.length ? 0 : 2;
-        if (command === 'publication dispatch' || command === 'publication reconcile')
-            return (result as PublicationView).phase === 'CONFIRMED' && !(result as PublicationView).blocked.length ? 0 : 2;
-        if (command.startsWith('publication '))
-            return 0;
-        if (['change start', 'change run', 'change resume'].includes(command))
-            return (result as ChangeView).reviewReady ? 0 : 2;
-        if (command === 'change prepare')
-            return (result as ChangeView).phase === 'BASE_CAPTURED' ? 0 : 2;
-        if (command === 'change replan')
-            return changeReplanExitCode(result as ChangeView);
-        if (command === 'change refresh-criteria')
-            return (result as ChangeView).phase === 'BASE_CAPTURED' && !(result as ChangeView).blocked.length ? 0 : 2;
-        if (command === 'effect prepare-integration')
-            return (result as EffectView).phase === 'RESERVED' && !(result as EffectView).blocked.length ? 0 : 2;
-        if (command === 'effect dispatch' || command === 'effect reconcile')
-            return (result as EffectView).phase === 'CONFIRMED' && !(result as EffectView).blocked.length ? 0 : 2;
-        if (command === 'local prepare') {
-            const status = (result as {
-                status: string;
-            }).status;
-            return status === 'PASS' ? 0 : status === 'FAIL' ? 1 : 2;
-        }
-        if (command === 'local audit')
-            return (result as {
-                status: string;
-            }).status === 'MATCH' ? 0 : 1;
-        if (command === 'local evidence')
-            return (result as {
-                status: string;
-            }).status === 'CURRENT' ? 0 : 1;
-        return result && typeof result === 'object' && 'kind' in result ? observationExit(result as ObservationResult) : 0;
+        return commandExitCode(command, result, { aborted: abort.signal.aborted, repositoryProvider, resourceIds });
     }
     finally {
         try {
@@ -1502,6 +1182,7 @@ catch (error) {
         error: failure.code ?? (error instanceof UsageError ? 'USAGE' : 'UNAVAILABLE'),
         message: failure.message, ...(failure.recovery ? { recovery: failure.recovery } : {}),
         ...(failure.workId ? { workId: failure.workId } : {}), ...(failure.runId ? { runId: failure.runId } : {}),
+        ...(error instanceof LocalCandidateStale ? { correspondence: error.correspondence } : {}),
     }));
     process.exitCode = 2;
 }

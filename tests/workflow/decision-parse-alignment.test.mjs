@@ -53,7 +53,7 @@ function controller() {
     core.assertRetainedDispositions = () => {};
     core.diagnosisDecisionSubjects = () => new Set();
     core.diagnosisDecisionGuard = () => {};
-    return {core, close: () => s.close()};
+    return {core, s, close: () => s.close()};
 }
 
 test('every parse refusal is also a controller refusal', () => {
@@ -69,14 +69,24 @@ test('every parse refusal is also a controller refusal', () => {
     finally { f.close(); }
 });
 
-test('acceptance requires adoption of a bound refresh unless the owner must answer', () => {
+test('a decoded owner request cannot authorize adoption of the captured or a later refresh', t => {
  const refresh = {sourceId:'S',fromContractsVersion:'K1',toContractsVersion:'K2'};
  const result = (verdict, questions) => parseRoleOutput(JSON.stringify({
     version:1,summary:'Reviewed current criteria',findings:[],assessedScope:[],decisions:[],planAccepted:true,
     criteriaDecision:{...refresh,verdict,reason:'Reviewed the selected criteria'},
     ...(questions ? {ownerDecisionRequired:['Which criteria apply?']} : {}),
  }), 'adjudicator', [], {criteriaRefresh:refresh});
- assert.match(result('needs-owner',false).issues.join(' '),/adopt/i);
- assert.ok(result('adopt',false).value);
- assert.ok(result('needs-owner',true).value);
+ const f = controller();
+ t.after(f.close);
+ f.s.run('INSERT INTO change_state(work,phase,epoch,data) VALUES(?,?,?,?)', 'W','PLANNING',1,JSON.stringify({criteriaRefresh:refresh}));
+ for (const questions of [false,true]) {
+  const pending = result('needs-owner',questions);
+  assert.equal(pending.value?.criteriaDecision.verdict,'needs-owner',pending.issues.join());
+  assert.throws(() => f.core.adoptCriteria('W',pending.value),/independent planning adoption/);
+ }
+ const adopted = result('adopt',false);
+ assert.equal(adopted.value?.criteriaDecision.verdict,'adopt');
+ assert.doesNotThrow(() => f.core.adoptCriteria('W',adopted.value));
+ f.s.run('UPDATE change_state SET data=? WHERE work=?',JSON.stringify({criteriaRefresh:{...refresh,toContractsVersion:'K3'}}),'W');
+ assert.throws(() => f.core.adoptCriteria('W',adopted.value),/independent planning adoption/);
 });

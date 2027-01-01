@@ -218,6 +218,22 @@ export async function editRuntimeFields(host: Host, edit: RuntimeFieldEdit) {
             running: t('runtime.discoveryRunning'), cancelling: t('runtime.discoveryCancelling'), cancelHint: t('runtime.discoveryCancelHint'),
         }) : discover();
     };
+    const resolveCheckRoute = async (): Promise<CheckedRoute | undefined> => {
+        let input: CheckedRoute;
+        try {
+            input = await edit.checkRuntimeInputs(staged, guard);
+        } catch (error) {
+            guard();
+            lastCheck = { kind: 'prerequisite', reason: checkDiagnostic(error) };
+            nextAction = 'Edit runtime fields';
+            await recover(t('runtime.checkPrerequisites'), error,
+                ['Edit runtime fields', 'Choose Docker context', 'Choose existing runtime image', 'Interactive runtime installer'],
+                t('runtime.checkNotStarted'));
+            return;
+        }
+        forgetCheckForDifferentRoute(input);
+        return input;
+    };
     /** Metadata check on a resolved route; records the outcome and opens recovery on failure. */
     const performCheck = async (input: CheckedRoute) => {
         try {
@@ -581,20 +597,9 @@ export async function editRuntimeFields(host: Host, edit: RuntimeFieldEdit) {
                             'Interactive runtime installer']);
                 continue;
             }
-            let input: CheckedRoute;
-            try {
-                input = await edit.checkRuntimeInputs(staged, guard);
-            }
-            catch (error) {
-                guard();
-                lastCheck = { kind: 'prerequisite', reason: checkDiagnostic(error) };
-                nextAction = 'Edit runtime fields';
-                await recover(t('runtime.checkPrerequisites'), error,
-                    ['Edit runtime fields', 'Choose Docker context', 'Choose existing runtime image', 'Interactive runtime installer'],
-                    t('runtime.checkNotStarted'));
-                continue;
-            }
-            forgetCheckForDifferentRoute(input);
+            const input = await resolveCheckRoute();
+            if (!input) continue;
+            guard();
             if (!await performCheck(input))
                 continue;
             summarySave = true;
@@ -687,20 +692,9 @@ export async function editRuntimeFields(host: Host, edit: RuntimeFieldEdit) {
                 await explain(t('runtime.checkUnavailable'), t('runtime.helpCheckUnavailable'));
                 continue;
             }
-            let input: CheckedRoute;
-            try {
-                input = await edit.checkRuntimeInputs(staged, guard);
-            }
-            catch (error) {
-                guard();
-                lastCheck = { kind: 'prerequisite', reason: checkDiagnostic(error) };
-                nextAction = 'Edit runtime fields';
-                await recover(t('runtime.checkPrerequisites'), error,
-                    ['Edit runtime fields', 'Choose Docker context', 'Choose existing runtime image', 'Interactive runtime installer'],
-                    t('runtime.checkNotStarted'));
-                continue;
-            }
-            forgetCheckForDifferentRoute(input);
+            const input = await resolveCheckRoute();
+            if (!input) continue;
+            guard();
             if (!await reviewAction(t('runtime.checkReview'), { scope: t('runtime.checkReviewScope'), route: input }))
                 continue;
             if (await chooseActions(t('runtime.checkTitle'), ['Back', 'Check connection and image']) !== 'Check connection and image')

@@ -1,3 +1,4 @@
+import { readDelegationLimit } from './delegation-limit.js';
 import { uiText, type UiLocale } from './i18n.js';
 import { openWorkRecovery, type RecoveryNavigation } from './recovery-navigation.js';
 import type { Controller } from '../controller/controller.js';
@@ -57,16 +58,9 @@ export async function browseMergeDelegation(host: Host, c: Controller, targetId:
                 return outcome;
             continue;
         }
-        let operationLimit = context.existing?.operationLimit;
-        if (operationLimit === undefined) {
-            const value = await host.input('Finite PR merge operation limit · 1..100 · this work only', '1');
-            fresh();
-            if (value === undefined)
-                continue;
-            if (!/^[1-9][0-9]{0,2}$/u.test(value) || Number(value) > 100)
-                throw Error('Enter a finite PR merge operation limit1..100');
-            operationLimit = Number(value);
-        }
+        const operationLimit = context.existing?.operationLimit ?? await readDelegationLimit(host, 'handoff', fresh);
+        if (operationLimit === undefined)
+            continue;
         if (!await showExactReview(host, 'Review exact owner PR merge delegation',
             {
                 scope: 'Bound PR handoff preparation for this original governed work. New grants cover this work only; compatible grants retain their original scope, epoch, limit and usage. A later handoff checks the exact published candidate, current procedure evidence, native CI and approvals. An authorized maintainer merges on GitHub',

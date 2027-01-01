@@ -25,7 +25,7 @@ test('captured unavailable check opens live runtime setup and returns to the ori
  const savedDraft='Keep this separate 한국어 draft';
  f.c.setDraft({conversationId,expectedRevision:0,text:savedDraft});await f.c.close();
  const output=path.join(f.root,'runtime-repair-terminal'),file=output+'.json',observation=output+'.current';
- const exact={wait:'Original local check · BLOCKED · '+original.workId,assertDraft:savedDraft};
+ const exact={wait:['Original local check · BLOCKED',original.workId],assertDraft:savedDraft};
  const choices=[
   {wait:'Model: not selected',send:'\x07/'},{wait:'Gitjig commands · search',send:'/local\r'},
   {wait:'Local development',send:'Retained local checks\r'},
@@ -120,7 +120,7 @@ test('retained checks explain unavailable evidence and spent allowance before ch
     f.c.store.run("UPDATE budgets SET lim=consumed WHERE lineage=? AND kind='execution'",exhausted.workId);
     const {conversationId}=f.c.createConversation({projectId:'p'});
     f.c.setConversationView({selectedId:conversationId});
-    const originalTitle=`Original local check · ${f.c.inspectLocalCheck(observation.workId).state} · ${observation.workId}`;
+    const originalTitle=[`Original local check · ${f.c.inspectLocalCheck(observation.workId).state}`,observation.workId];
     const draft='Keep this draft while reviewing the original check';
     f.c.setDraft({conversationId,expectedRevision:0,text:draft});
     const before=ledger(f.c);
@@ -140,6 +140,10 @@ test('retained checks explain unavailable evidence and spent allowance before ch
         {wait:'Original local check ·',send:'Back\r'},
         {wait:'Newer checks',assertDraft:draft,send:'Newer checks\r'},
         {wait:'printf exhausted',send:'printf exhausted\r'},
+        {wait:'Execution allowance is spent',send:'Open original work recovery and allowances\r'},
+        {wait:'Work recovery · ',assertDraft:draft,send:'Extend shared execution allowance\r'},
+        {wait:'Additional execution units · 0 available',assertDraft:draft,send:'\x1b'},
+        {wait:'Work recovery · ',assertDraft:draft,send:'\x1b'},
         {wait:'Execution allowance is spent',send:'Back\r'},
         {wait:'Retained local checks',send:'Back\r'},
         {wait:'Local development',send:'Close\r'},

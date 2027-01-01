@@ -2,6 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {activeOrdinaryWaitBranches,managedChangeCompletionNotice,taskPresentation} from '../../dist/ui/task-presentation.js';
 import {delegatedWaitStatus} from '../../dist/ui/recorded-delegated-result.js';
+import { ControllerError } from '../../dist/controller/types.js';
+import { captureManagedResume, observeConversationTasks } from '../../dist/ui/task-observation.js';
+import { presentInputs } from '../../dist/ui/input-presentation.js';
+import { stripTerminalSequences, visibleWidth } from '@earendil-works/pi-tui';
 
 function conversation(extra = {}) {
     return {conversationId: 'owner', label: 'Owner request', projectId: 'project', generation: 1, state: 'IDLE',
@@ -9,6 +13,161 @@ function conversation(extra = {}) {
         draft: {revision: 0, text: ''}, scroll: {entryId: null, offset: 0, followEnd: true}, humanLastUsed: 0,
         inputNeeded: false, archived: false, deleted: false, ...extra};
 }
+function display(overrides = {}) {
+    return {
+        localeFor: () => 'en', isSelected: () => false, managed: () => false,
+        resume: () => undefined, inputState: () => undefined, navigatorRequestLabel: () => undefined,
+        ...overrides,
+    };
+}
+
+test('the navigator indexes its roster once and shares absent observations across panes and languages', () => {
+    const rows = Array.from({ length: 32 }, (_, i) => conversation({ conversationId: 'c' + i }));
+    let visits = 0;
+    const roster = new Proxy(rows, {
+        get(target, property, receiver) {
+            if (typeof property === 'string' && /^\d+$/u.test(property)) visits++;
+            return Reflect.get(target, property, receiver);
+        },
+    });
+    let goals = 0, preparations = 0, results = 0, unavailable = true;
+    const controller = {
+        listConversations: () => roster,
+        conversationGoal(id) {
+            goals++;
+            if (unavailable && id === 'c0') throw new ControllerError('GOAL_RECORD_UNAVAILABLE', 'damaged', 'inspect');
+            return null;
+        },
+        inspectConversationChangePreparation() { preparations++; },
+        inspectRecordedDelegatedResults() {
+            results++;
+            if (unavailable) throw Error('unavailable');
+            return { entries: [], omitted: false, unavailable: false };
+        },
+    };
+    const pass = observeConversationTasks(controller, display());
+    for (const view of rows) {
+        for (const locale of ['en', 'ko']) {
+            const result = pass.summary(view, locale);
+            assert.equal(pass.summary(view, locale), result);
+            assert.equal(pass.recorded(view), undefined);
+        }
+    }
+    assert.equal(visits, rows.length);
+    assert.equal(goals, rows.length);
+    assert.equal(preparations, rows.length);
+    assert.equal(results, rows.length);
+    unavailable = false;
+    assert.equal(pass.goalStatus(rows[0]).unavailable, true);
+    assert.equal(pass.recorded(rows[0]), undefined);
+    const next = observeConversationTasks(controller, display());
+    assert.equal(next.goalStatus(rows[0]).unavailable, false);
+    assert.equal(next.recorded(rows[0]).unavailable, false);
+    assert.equal(goals, rows.length + 1);
+    assert.equal(results, rows.length + 1);
+});
+
+test('input previews use the running request and retain the last accepted input separately', () => {
+    const owner = conversation({ state: 'RUNNING' });
+    const calls = [];
+    const controller = {
+        listConversations: () => [owner],
+        inspectConversationProgress(id) {
+            calls.push(['progress', id]);
+            return { initialInputId: 'running' };
+        },
+        inspectConversationInputStatus(...args) { calls.push(['input', ...args]); },
+    };
+    const state = { startingInputId: 'starting', recentAcceptedInputId: 'accepted', manualPending: false };
+    const current = () => observeConversationTasks(controller, display({ inputState: () => state }));
+    const pass = current();
+    const sample = pass.inputs(owner);
+    assert.deepEqual(sample, { activeInputId: 'running', previewInputId: 'accepted', pending: undefined });
+    state.recentAcceptedInputId = 'new';
+    assert.equal(pass.inputs(owner), sample);
+    assert.equal(sample.previewInputId, 'accepted');
+    assert.equal(pass.progress(owner).initialInputId, 'running');
+    assert.deepEqual(calls, [['progress', 'owner'], ['input', 'owner', 'running', 'accepted']]);
+
+    state.manualPending = true;
+    const manual = current();
+    assert.equal(manual.progress(owner), undefined);
+    assert.deepEqual(manual.inputs(owner), { activeInputId: 'starting', previewInputId: 'new', pending: undefined });
+    assert.equal(calls.length, 3);
+    assert.deepEqual(calls[2], ['input', 'owner', 'starting', 'new']);
+});
+
+function inputLines(observation, options = {}) {
+    const shown = presentInputs(observation, {
+        view: conversation({ state: 'RUNNING' }), processing: true, savedGoalRequest: false, locale: 'en', width: 280,
+        ...options,
+    });
+    return { ...shown, outgoing: stripTerminalSequences(shown.outgoing), notice: stripTerminalSequences(shown.notice) };
+}
+
+test('only the exact waiting request is subtracted or hidden in the input preview', () => {
+    const pending = {
+        count: 4, reserved: 1, waiting: 3, reconciliationCount: 0, activeInputWaiting: true,
+        waitingInputIds: ['a', 'b'], waitingPreviews: ['same', 'same'], waitingModes: ['steer', 'follow-up'],
+        activeOwnerPreview: 'same',
+    };
+    const show = (activeInputId, previewInputId, values) =>
+        inputLines({ activeInputId, previewInputId, pending: { ...pending, ...values } });
+
+    // An explicit retry can be outside the two preview rows. Equal text does not imply equal IDs.
+    assert.deepEqual(show('c', 'c'), {
+        retained: false, outgoing: 'same', notice: 'Sent inputs waiting · 2 · Add to current response: same',
+    });
+    assert.equal(show('c', 'a').notice, 'Sent inputs waiting · 2 · Add to current response');
+    assert.equal(show('a', 'a').notice, 'Sent inputs waiting · 2 · After current response: same');
+    assert.equal(show('a', 'b').notice, 'Sent inputs waiting · 2 · After current response');
+    assert.equal(show('reserved', 'reserved', { activeInputWaiting: false }).notice,
+        'Sent inputs waiting · 3 · Add to current response: same');
+    assert.deepEqual(inputLines({}), { retained: false, outgoing: '', notice: '' });
+});
+
+test('uncertain delivery takes precedence over a diagnostic, a retained preview and a saved goal', () => {
+    const pending = {
+        count: 2, waiting: 1, preview: 'text\twith\ncontrols', activeOwnerPreview: 'outgoing',
+        deliveryIssue: { count: 1, reason: '\x1b[31mINPUT_DELIVERY_CHECK_STOPPED\x1b[0m' }, reconciliationCount: 1,
+    };
+    const saved = { savedGoalRequest: true };
+    assert.deepEqual(inputLines({ pending }, saved), {
+        retained: true, outgoing: '', notice: 'Request delivery is uncertain · 1 · /inputs to review',
+    });
+    pending.reconciliationCount = 0;
+    const issue = inputLines({ pending }, { ...saved, locale: 'ko' });
+    assert.match(issue.notice, /요청 접수 후 전달 확인이 중단되었습니다\./u);
+    assert.doesNotMatch(issue.notice, /INPUT_DELIVERY_CHECK_STOPPED|outgoing/u);
+    delete pending.deliveryIssue;
+    const settling = { view: conversation({ state: 'SETTLING' }) };
+    assert.deepEqual(inputLines({ pending }, settling), {
+        retained: true, outgoing: '', notice: 'Retained request · 2 pending · /inputs to inspect · text with controls',
+    });
+    assert.deepEqual(inputLines({ pending }, { ...settling, ...saved }), { retained: true, outgoing: '', notice: '' });
+    assert.equal(inputLines({ pending: { ...pending, preview: '' } }, { processing: false }).notice,
+        'Retained request · 2 pending · /inputs to inspect');
+});
+
+test('outgoing previews keep whole code points and remove terminal commands', () => {
+    const pending = {
+        activeOwnerPreview: 'a'.repeat(159) + '🚀x', waiting: 1, activeInputWaiting: true,
+        waitingInputIds: ['a'], waitingPreviews: ['first'], reconciliationCount: 0,
+    };
+    const shown = (view = conversation()) => inputLines({ activeInputId: 'a', previewInputId: 'a', pending }, { view });
+    assert.equal(shown().outgoing, 'a'.repeat(159) + '🚀…');
+    pending.activeOwnerPreview = '\x1b[32muser\rinput\x1b[0m';
+    assert.equal(shown().outgoing, 'user input');
+    const narrow = presentInputs({ activeInputId: 'a', previewInputId: 'a', pending }, {
+        view: conversation({ state: 'RUNNING' }), processing: true, savedGoalRequest: false, locale: 'ko', width: 7,
+    });
+    assert.doesNotMatch(narrow.outgoing, /\x1b\[32m|\r/u);
+    assert.ok(visibleWidth(narrow.outgoing) <= 7);
+    assert.equal(stripTerminalSequences(narrow.outgoing), 'user i…');
+    assert.equal(shown(conversation({ archived: true })).outgoing, '');
+    assert.equal(shown(conversation({ deleted: true })).outgoing, '');
+});
+
 const present = (view, extra = {}) => taskPresentation({view, roster: [view], locale: 'en', ...extra});
 const goal = (view, state) => ({conversationId: view.conversationId, state, startedAttempts: 2, turnLimit: 8,
     nextAction: 'Wait for the owner to provide the deployment result', reason: '\x1b[31mOriginal work execution allowance exhausted\x1b[0m'});
@@ -64,7 +223,7 @@ test('nested wait activity requires a current accepted branch and corroborated e
     const wait=(view,targets)=>({conversationId:view.conversationId,workId:view.workId,generation:view.generation,directionRevision:view.directionRevision,omitted:0,targets});
     const outer=wait(root,[target(middle)]),inner=wait(middle,[target(leaf)]);
     const check=(outerWait=outer,innerWait=inner,rows=[root,middle,leaf],live=()=>false)=>
-        [...activeOrdinaryWaitBranches(outerWait,rows,()=>innerWait,live)];
+        [...activeOrdinaryWaitBranches(outerWait, new Map(rows.map(row => [row.conversationId, row])), () => innerWait, live)];
     assert.deepEqual(check(),['middle-work']);
     for(const changed of [{...inner,conversationId:'other'},{...inner,workId:'other'},
         {...inner,generation:2},{...inner,directionRevision:1},{...inner,omitted:1},{...inner,settlementUnconfirmed:true},null])
@@ -150,6 +309,28 @@ test('multiple awaited tasks summarize live, returned, stopped and unverified wo
     const hidden=present(owner,{roster:[],wait,locale:'en'});
     assert.match(hidden.waitingStatus,/0 active.*1 returned.*1 stopped.*2 waiting/);
     assert.deepEqual({owner,roster,wait},before);
+});
+
+test('a retained stage survives settlement without keeping the owner or parent progress timer active', () => {
+    const parent = conversation({workId: 'owner-work'});
+    const child = conversation({conversationId: 'child', parentId: 'owner', workId: 'child-work'});
+    const record = {workId: child.workId, state: 'ACTIVE', recordedPhase: 'REVIEW_READY'};
+    const live = new Set([child.workId]);
+    const observe = () => observeConversationTasks({
+        listConversations: () => [parent, child],
+        inspectChangeActivity: id => id === child.workId ? record : undefined,
+        hasLiveChangeOperation: id => live.has(id),
+    }, display());
+    const running = observe();
+    assert.equal(running.hasLiveChange(child), true);
+    assert.equal(running.hasLiveChange(parent), true);
+    live.clear();
+    const settled = observe();
+    assert.equal(settled.hasLiveChange(child), false);
+    assert.equal(settled.hasLiveChange(parent), false);
+    assert.equal(settled.change(child.workId), record);
+    live.add(parent.workId);
+    assert.equal(observe().hasLiveChange(parent), true);
 });
 
 test('running roles keep related progress visible while their direct owner conversation is idle', () => {
@@ -284,16 +465,60 @@ for (const [locale, blocked, repair] of [
 test('standalone operations project only their original progress and settled result', () => {
     const owner = conversation({workId:null});
     const running = {workId:'W', state:'ACTIVE', recordedPhase:'IMPLEMENTING', activationPending:false};
-    const preferences = {changeActivity:running, managedPending:true, standaloneManagedWork:'W'};
+    const resume = captureManagedResume({inspectConversationChangeOperation: () => ({workId:'W'})}, owner, 'W');
+    const foreign = {...resume,changeId:'foreign'};
+    const preferences = {changeActivity:running, managedPending:true, resume};
     const role = conversation({conversationId:'role', workId:'W', role:'implementer',state:'RUNNING'});
     assert.match(present(owner,{...preferences,roster:[owner,role]}).idleStatus,/Implementing/);
-    assert.equal(present(owner,{...preferences,standaloneManagedWork:'foreign'}).idleStatus,undefined);
+    assert.equal(present(owner,{...preferences,resume:foreign}).idleStatus,undefined);
     assert.equal(present({...owner,workId:'linked'},preferences).idleStatus,undefined);
     const done = {workId:'W',epoch:1,phase:'REVIEW_READY',reviewReady:true};
     const activity = {...running,recordedPhase:done.phase};
-    assert.match(managedChangeCompletionNotice(done,done,activity,owner,'en','W'),/Recorded checks and review passed/);
-    assert.equal(managedChangeCompletionNotice(done,done,activity,owner,'en','foreign'),undefined);
-    assert.equal(managedChangeCompletionNotice(done,done,activity,{...owner,workId:'linked'},'en','W'),undefined);
+    assert.match(managedChangeCompletionNotice(done,done,activity,owner,'en',resume),/Recorded checks and review passed/);
+    assert.equal(managedChangeCompletionNotice(done,done,activity,owner,'en',foreign),undefined);
+    assert.equal(managedChangeCompletionNotice(done,done,activity,{...owner,workId:'linked'},'en',resume),undefined);
+});
+
+test('an ordinary owner cursor displays just its submitted managed resume in both panes and the navigator', () => {
+    const owner = conversation({workId:'dialogue', directionRevision:2});
+    const role = conversation({conversationId:'role', workId:'W', role:'implementer', state:'RUNNING'});
+    const running = {workId:'W', state:'ACTIVE', recordedPhase:'IMPLEMENTING', activationPending:false};
+    const done = {workId:'W',epoch:1,phase:'REVIEW_READY',reviewReady:true};
+    const activity = {...running, recordedPhase:done.phase, state:'DELIVERED'};
+    const controller = {
+        inspectConversationChangeOperation: () => ({workId:'W'}),
+        conversationChange: () => ({workId:'W'}),
+        isOrdinaryOwnerWork: (cid, cursor) => cid === 'owner' && cursor === 'dialogue',
+        inspectWork: () => ({projectId:'project', source:{conversation:'owner', origin:{kind:'owner-conversation-change', conversationId:'owner'}}}),
+        listConversations: () => [owner,role], conversationGoal: () => null, inspectConversationChangePreparation() {},
+        getNativeHandle() {}, inspectChangeActivity: work => work === 'W' ? running : undefined,
+    };
+    const resume = captureManagedResume(controller,owner,'W');
+    assert.equal(resume.changeId,'W');
+    for (const overrides of [
+        {inspectConversationChangeOperation:()=>({workId:'different'})}, {conversationChange:()=>({workId:'different'})},
+        {isOrdinaryOwnerWork:()=>false}, {inspectWork:()=>({projectId:'project',source:{conversation:'owner',origin:{kind:'agent-assignment'}}})},
+    ]) assert.equal(captureManagedResume({...controller,...overrides},owner,'W'),undefined);
+    const pass = observeConversationTasks(controller,display({resume:()=>resume,managed:()=>true}));
+    for (const locale of ['en','ko']) {
+        const linked = {...owner,workId:'W'};
+        const regular = present(linked,{roster:[role],changeActivity:running,managedPending:true,locale});
+        const observed = pass.summary(owner,locale);
+        assert.ok(observed.idleStatus);
+        assert.equal(observed.idleStatus,regular.idleStatus);
+        assert.equal(observed.navigatorSummary,regular.navigatorSummary);
+        const notice = managedChangeCompletionNotice(done,done,activity,owner,locale,resume);
+        assert.ok(notice);
+        assert.equal(notice,managedChangeCompletionNotice(done,done,activity,linked,locale));
+        for (const drift of [{workId:'different'}, {projectId:'Q'}, {conversationId:'other'}, {generation:2},
+            {directionRevision:3}, {role:'reviewer'}, {inputNeeded:true}, {state:'WAITING'}, {state:'UNKNOWN'},
+            {state:'RUNNING'}, {state:'SETTLING'}, {archived:true}, {deleted:true}]) {
+            const changed = {...owner,...drift};
+            assert.equal(managedChangeCompletionNotice(done,done,activity,changed,locale,resume),undefined);
+            assert.deepEqual(present(changed,{changeActivity:running,resume,locale}),present(changed,{locale}));
+        }
+    }
+    assert.equal(owner.workId,'dialogue');
 });
 
 test('a strict role keeps its resource state when the shared work has a recorded result', () => {
@@ -327,12 +552,16 @@ test('goal waits and exhaustion remain distinct from conversation activity and w
     const waiting = present(view, {goal: goal(view, 'WAITING_DEPENDENCY')});
     assert.equal(waiting.idleStatus, 'Goal waiting · /goal to inspect why and what comes next');
     assert.ok(waiting.lines.includes('Goal turns 2/8 · Next: Wait for the owner to provide the deployment result'));
-    const exhausted = present(view, {goal: goal(view, 'BUDGET_EXHAUSTED')});
+    const exhausted = present(view, {goal: {...goal(view, 'BUDGET_EXHAUSTED'),startedAttempts:8}});
     assert.equal(exhausted.idleStatus, 'Goal turn allowance exhausted · /goal to inspect');
     assert.equal(exhausted.attention, true);
     assert.doesNotMatch(exhausted.idleStatus, /execution allowance|resolution allowance/i);
     for (const state of ['BLOCKED', 'BUDGET_EXHAUSTED']) {
         const held = present(view, {goal: goal(view, state)});
+        if (state === 'BUDGET_EXHAUSTED') {
+            assert.match(held.idleStatus, /turns added.*\/goal/i);
+            assert.ok(!held.lines.some(line => /exhausted/i.test(line)));
+        }
         assert.ok(held.lines.includes('Goal turns 2/8 · /goal for recovery options'));
         assert.equal(held.lines.includes('Recorded blocker · Original work execution allowance exhausted'), state === 'BLOCKED');
         assert.ok(!held.lines.some(line => line.includes('Next:')));

@@ -1,6 +1,9 @@
+import { isOwnerRecoveryReason } from '../shared/delegation.js';
+import { readDelegationLimit } from './delegation-limit.js';
 import type { UiLocale } from './i18n.js';
 import { openWorkRecovery, type RecoveryNavigation } from './recovery-navigation.js';
 import type { Controller } from '../controller/controller.js';
+import { integrationWorkPicker } from './integration-work-picker.js';
 import { showExactInspection, showExactReview, type ReviewPageHost } from './exact-review.js';
 interface Host extends RecoveryNavigation, ReviewPageHost {
     locale?: UiLocale;
@@ -11,44 +14,16 @@ interface Host extends RecoveryNavigation, ReviewPageHost {
 /** A separately recorded owner ceiling, never workflow completion or a send. */
 export async function browseIntegrationDelegation(host: Host, c: Controller, targetId: string, initialWorkId?: string, pinned = false) {
     const pinnedWorkId = pinned ? initialWorkId : undefined;
-    let before: string | undefined, completed = false;
-    const newer: (string | undefined)[] = [];
+    const pickWork = integrationWorkPicker(host, c, targetId, 'delegate');
+    let completed = false;
     while (true) {
         host.guard();
         const initial = pinnedWorkId ?? initialWorkId;
         initialWorkId = undefined;
-        const page = initial
-            ? { works: [c.inspectIntegrationDelegation(initial, targetId)], nextCursor: null }
-            : c.listIntegrationDelegationWorks(targetId, { limit: 25, ...before ? { before } : {} }),
-            labels = page.works.map(work => `${work.eligible ? 'Owner work' : 'Held work'} · ${work.recordedPhase} · ${work.workId}`),
-            pick = initial
-                ? labels[0]
-                : await host.choose(page.works.length
-                    ? 'Integration delegation · select original owner work'
-                    : 'Integration delegation · no retained work; use /change start',
-                    [...labels, ...(!page.works.length && !before && host.navigate
-                        ? ['Review a new managed change · /change start']
-                        : []),
-                    ...page.nextCursor ? ['Older work'] : [], ...newer.length ? ['Newer work'] : [], 'Refresh work list', 'Back']);
+        const selected = initial ? c.inspectIntegrationDelegation(initial, targetId) : await pickWork();
+        if (typeof selected === 'string') return selected;
+        if (!selected) return completed;
         host.guard();
-        if (!pick || pick === 'Back')
-            return completed;
-        if (pick === 'Review a new managed change · /change start')
-            return host.navigate!('/change start');
-        if (pick === 'Refresh work list')
-            continue;
-        if (pick === 'Older work' && page.nextCursor) {
-            newer.push(before);
-            before = page.nextCursor;
-            continue;
-        }
-        if (pick === 'Newer work' && newer.length) {
-            before = newer.pop();
-            continue;
-        }
-        const selected = page.works[labels.indexOf(pick)];
-        if (!selected)
-            throw Error('Unknown original delegation work');
         const context = c.inspectIntegrationDelegation(selected.workId, targetId);
         if (context.fingerprint !== selected.fingerprint)
             throw Error('Original delegation work changed; refresh its list');
@@ -76,7 +51,7 @@ export async function browseIntegrationDelegation(host: Host, c: Controller, tar
                     if (pinnedWorkId) return completed;
                     continue;
                 }
-                if (!reason.trim() || Buffer.byteLength(reason) > 4096)
+                if (!isOwnerRecoveryReason(reason))
                     throw Error('Enter a bounded owner renewal reason');
                 const renewalFresh = () => {
                     host.guard();
@@ -119,17 +94,10 @@ export async function browseIntegrationDelegation(host: Host, c: Controller, tar
             if (pinnedWorkId) return completed;
             continue;
         }
-        let operationLimit = context.existing?.operationLimit;
+        const operationLimit = context.existing?.operationLimit ?? await readDelegationLimit(host, 'integration', fresh);
         if (operationLimit === undefined) {
-            const value = await host.input('Finite integration operation limit · 1..100 · this work only', '4');
-            fresh();
-            if (value === undefined) {
-                if (pinnedWorkId) return completed;
-                continue;
-            }
-            if (!/^[1-9][0-9]{0,2}$/u.test(value) || Number(value) > 100)
-                throw Error('Enter a finite integration operation limit1..100');
-            operationLimit = Number(value);
+            if (pinnedWorkId) return completed;
+            continue;
         }
         if (!await showExactReview(host, 'Review exact owner integration delegation',
             {

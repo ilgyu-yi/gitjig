@@ -1,3 +1,4 @@
+import { isDelegationLimit } from '../shared/delegation.js';
 import { runCensus, settledMergeHttpRun, settledRun, standardRunCleanup } from './run-census.js';
 import type { Store } from './store.js';
 import { mergeGrantHistory } from './merge-grant-history.js';
@@ -95,7 +96,7 @@ export function mergeDelegation(store: Store, workId: string, targetId: string, 
             const row = grants[0]!, g = JSON.parse(row.data), s = grantSources[0], o = JSON.parse(s?.origin), request = JSON.parse(s?.raw);
             if (g.kind !== 'github-merge' || g.mode !== 'ordinary' || !['work', 'delegation-lineage'].includes(g.scope) ||
                 g.projectId !== t.projectId || g.ownerUid !== process.getuid?.() || g.notifications !== 'allow-merge-notifications' ||
-                !Number.isSafeInteger(g.operationLimit) || g.operationLimit < 1 || g.operationLimit > 100 || s.conversation !== null ||
+                !isDelegationLimit(g.operationLimit) || s.conversation !== null ||
                 o.kind !== 'owner-merge-grant' || o.uid !== process.getuid?.() || o.root !== workId || request.workId !== workId ||
                 request.targetId !== targetId || request.operationLimit !== g.operationLimit || (request.scope ?? 'work') !== g.scope ||
                 request.notifications !== g.notifications)

@@ -4,6 +4,7 @@ export function readLocalGitProcess(file: string, args: string[], options: {
     cwd: string;
     env: NodeJS.ProcessEnv;
     signal: AbortSignal;
+    rejectStderrContaining?: string;
 }): Promise<Buffer> {
     return readNativeObservation(file, args, { ...options, kind: 'Git' });
 }

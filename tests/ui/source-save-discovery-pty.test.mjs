@@ -54,7 +54,7 @@ for (const locale of ['en', 'ko']) test(`save discovery restores the original ol
     const healthyMenu = step(tr('save.workMenu', {work: healthy, project: 'B', conversationProject: 'A'}), back + '\r', invalidData);
     const steps = [
         step(draft, '\x07/'),
-        step(tr('command.discovery.title'), '/save\r'),
+        step(tr('command.discovery.title').split('\n')[0], '/save\r'),
         step(tr('save.operations'), tr('save.findWork') + '\r'),
         step(tr('save.findWork'), tr('save.nextPage') + '\r'),
         {...step(previous, broken + '\r'), mutations: replace(invalidData)},
@@ -82,7 +82,7 @@ for (const locale of ['en', 'ko']) test(`save discovery restores the original ol
         gracefulShutdownSeconds: 3, noForceKill: true,
     }));
     try {
-        const result = JSON.parse((await execute('/usr/bin/python3', ['tests/cli/fork-ui-pty.py', file], {timeout: 13500, maxBuffer: 2 ** 20})).stdout);
+        const result = JSON.parse((await execute('python3', ['-I', 'tests/cli/fork-ui-pty.py', file], {timeout: 13500, maxBuffer: 2 ** 20})).stdout);
         assert.deepEqual([result.exitCode, result.stages, result.terminalRestored], [0, steps.length, true]);
         const bytes = await fs.readFile(output);
         const {actionOutputOffsets: offsets} = JSON.parse(await fs.readFile(output + '.progress.json', 'utf8'));
@@ -131,7 +131,7 @@ for (const locale of ['en', 'ko']) test(`save discovery keeps the original propo
     const closeDiagnostic = step(title, '\x1b');
     const restoredPage = step(tr('save.previousPage'), '\r');
     const back = tr('save.back') + '\r';
-    const steps = [step(draft, '\x07/'), step(tr('command.discovery.title'), '/save\r'),
+    const steps = [step(draft, '\x07/'), step(tr('command.discovery.title').split('\n')[0], '/save\r'),
         step(tr('save.operations'), tr('save.findWork') + '\r'), step(tr('save.findWork'), workId + '\r'),
         step(ids[0], tr('save.nextPage') + '\r'), step(selected, selected + '\r'),
         closeDiagnostic, restoredPage, step(title, '\x1b'),
@@ -149,7 +149,7 @@ for (const locale of ['en', 'ko']) test(`save discovery keeps the original propo
         gracefulShutdownSeconds: 3, noForceKill: true,
     }));
     try {
-        const result = JSON.parse((await execute('/usr/bin/python3', ['tests/cli/fork-ui-pty.py', file], {timeout: 13500, maxBuffer: 2 ** 20})).stdout);
+        const result = JSON.parse((await execute('python3', ['-I', 'tests/cli/fork-ui-pty.py', file], {timeout: 13500, maxBuffer: 2 ** 20})).stdout);
         assert.deepEqual([result.exitCode, result.stages, result.terminalRestored], [0, steps.length, true]);
         const bytes = await fs.readFile(output);
         const {actionOutputOffsets: offsets} = JSON.parse(await fs.readFile(output + '.progress.json', 'utf8'));

@@ -4,9 +4,10 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Store } from '../../dist/controller/store.js';
 import { admitContextWork } from '../../dist/controller/context-origin.js';
+import { temporaryDirectory } from '../helpers/temporary-directory.mjs';
 
 test('real context admission transaction never widens retained original supervisor or branch delegation', async t => {
-    const root = await fs.realpath(await fs.mkdtemp(path.resolve('.runtime-fixtures/context-reuse-'))), store = new Store(path.join(root, 'fixture.sqlite'));
+    const root = await temporaryDirectory('context-reuse'), store = new Store(path.join(root, 'fixture.sqlite'));
     let passed = false;
     t.after(async () => { store.close(); if (passed) await fs.rm(root, { recursive: true, force: true }); else t.diagnostic('Retained failed reuse fixture: ' + root); });
     // Controlled ACTIVE rows, no run/review success or model dispatch is invented.

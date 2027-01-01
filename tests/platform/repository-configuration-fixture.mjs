@@ -4,6 +4,18 @@ export function createdProtection(provider,body,id=21){
 }
 import http from 'node:http';
 import https from 'node:https';
+// Cancel after the native handler accepts a complete response but before
+// the Promise continuation has accounted for the returned identity.
+export function cancelAtResponseEnd(t, owner, match) {
+    const request = http.request;
+    return t.mock.method(http, 'request', function (...args) {
+        const pending = request.apply(this, args);
+        pending.on('response', response => {
+            if (match(pending)) response.once('end', () => owner.abort(Error('private owner reason')));
+        });
+        return pending;
+    });
+}
 export async function nativeConfigurationFixture(provider,options={}){
  const requests=[],sockets=new Set(),prefix='/forge'+(provider==='gitea'?'/api/v1':'/api/v4'),owner=provider==='gitea'?'owner':'group/subgroup';
  const target={provider,apiBase:'https://forge.example'+prefix,repositoryId:9,owner,repository:'repo',actorUserId:7};

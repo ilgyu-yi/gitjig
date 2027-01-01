@@ -6,7 +6,7 @@ import { samePreviewDatabaseScope, validPreviewWriterWitness, type PreviewWriter
 import { inspectSourceNativeAttempt, validSourceNativeAttempt } from './source-snapshot-execution.js';
 import { inspectSourceReadHistory, validSourceReadPointers, type SourceReadRecord } from './source-snapshot-read-records.js';
 import { integrationCatalogueSql } from './integration-registry.js';
-import { isUuidV4 } from '../shared/values.js';
+import { isLiteralGitRefPath, isPageSize, isUuidV4 } from '../shared/values.js';
 import { isSha256 } from '../shared/digest.js';
 import { boundedSqlString } from './sql-bounds.js';
 
@@ -55,9 +55,7 @@ export function validSourceSnapshotAnchor(v: any): v is SourceSnapshotAnchor {
         v.publicationBaselineProfile === 'k-absent-whole-file/v1' &&
         absolute(v.projectRoot) && absolute(v.commonDirectory) && v.commonDirectory === path.join(v.projectRoot, '.git') && text(v.device, 4096) &&
         text(v.inode, 4096) &&
-        text(v.destinationRef, 1024) && v.destinationRef.startsWith('refs/heads/') && !/[\x00-\x20\x7f~^:?*\[\\]/u.test(v.destinationRef) &&
-        !v.destinationRef.includes('..') && !v.destinationRef.includes('@{') &&
-        v.destinationRef.split('/').every((p: string) => p && !p.startsWith('.') && !p.endsWith('.') && !p.endsWith('.lock'));
+        text(v.destinationRef, 1024) && v.destinationRef.startsWith('refs/heads/') && isLiteralGitRefPath(v.destinationRef);
 }
 
 /** Source historical correspondence only; no filesystem, native proof or current authority. */
@@ -186,7 +184,7 @@ export interface SourceSnapshotRecordPage {
 export function listSourceSnapshotRecords(store: Store, home: string, options: SourceSnapshotRecordPage = {}) {
     const { after = 0, limit = 25, workId } = options;
     if (Object.keys(options).some(k => !['after', 'limit', 'workId'].includes(k)) || !Number.isSafeInteger(after) || after < 0 ||
-        !Number.isSafeInteger(limit) || limit < 1 || limit > 100 || workId !== undefined && !text(workId))
+        !isPageSize(limit) || workId !== undefined && !text(workId))
         throw Error('Bounded source record page required');
     const rows = store.all(integrationCatalogueSql + ` SELECT position,${boundedSqlString('id', 128)} AS id FROM catalogue
         WHERE position>? ${workId === undefined ? '' : 'AND work=?'} AND NOT ${knownOther} ORDER BY position LIMIT ?`,

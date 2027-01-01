@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { writeOwnedJson } from '../installation/transaction.js';
+import { entryExists, syncDirectory, writeOwnedJson } from '../installation/transaction.js';
 import { resetRecoveryCommand } from '../installation/reset-recovery-command.js';
 import {
     assertPrivateResetDirectory, backupDeletionPendingName, readResetMetadata, removeOwnedTree, resetRootIdentity, validResetPlan,
@@ -10,16 +10,8 @@ import {
 import { jsonSha256, sha256 } from '../shared/digest.js';
 import { isUuid } from '../shared/values.js';
 
-async function exists(file: string) {
-    try { await fs.lstat(file); return true; }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
-}
-async function sync(directory: string) {
-    const handle = await fs.open(directory, 'r');
-    try { await handle.sync(); } finally { await handle.close(); }
-}
 async function noActiveReset(home: string) {
-    if (await exists(path.join(home, 'reset-pending.json')))
+    if (await entryExists(path.join(home, 'reset-pending.json')))
         throw Error('Finish the interrupted application reset before deleting backups');
 }
 async function inspectBackup(home: string, backupId: string, selectedRoot = path.join(home, 'reset-backups', backupId)) {
@@ -44,7 +36,7 @@ async function inspectBackup(home: string, backupId: string, selectedRoot = path
 export async function listResetBackups(home: string, { includeReceiptTime = false } = {}) {
     return withResetOwner(home, async () => {
         const parent = path.join(home, 'reset-backups'), backups = [], held = [];
-        if (await exists(parent)) {
+        if (await entryExists(parent)) {
             await assertPrivateResetDirectory(parent);
             for (const id of (await fs.readdir(parent)).sort()) {
                 if (!isUuid(id)) continue;
@@ -56,7 +48,7 @@ export async function listResetBackups(home: string, { includeReceiptTime = fals
         }
         const pendingFile = path.join(home, backupDeletionPendingName);
         return {
-            home, backupDirectory: parent, backups, held, ...(await exists(pendingFile)
+            home, backupDirectory: parent, backups, held, ...(await entryExists(pendingFile)
                 ? { pendingDeletion: { recovery: resetRecoveryCommand(home, 'backup-recover') } }
                 : {})
         };
@@ -104,15 +96,15 @@ async function finishDeletion(home: string, pending: Deletion) {
     await assertPrivateResetDirectory(sourceParent);
     await assertPrivateResetDirectory(stageParent);
     if (pending.phase === 'moving') {
-        if (await exists(source)) {
-            if (await exists(stage)) throw Error('Backup source and deletion staging both exist');
+        if (await entryExists(source)) {
+            if (await entryExists(stage)) throw Error('Backup source and deletion staging both exist');
             const current = await inspectBackup(home, pending.backupId);
             if (current.fingerprint !== pending.fingerprint) throw Error('Reviewed reset backup changed; no deletion performed');
             await fs.rename(source, stage);
-            await sync(sourceParent);
-            await sync(stageParent);
+            await syncDirectory(sourceParent);
+            await syncDirectory(stageParent);
         }
-        if (!await exists(stage) || jsonSha256(await resetRootIdentity(stage)) !== jsonSha256(pending.identity))
+        if (!await entryExists(stage) || jsonSha256(await resetRootIdentity(stage)) !== jsonSha256(pending.identity))
             throw Error('Original backup deletion staging is unavailable');
         if ((await inspectBackup(home, pending.backupId, stage)).fingerprint !== pending.fingerprint)
             throw Error('Reviewed reset backup receipt changed before deletion');
@@ -125,30 +117,30 @@ async function finishDeletion(home: string, pending: Deletion) {
             throw Error('Backup deletion home changed; retain its pending intent');
         await assertPrivateResetDirectory(sourceParent);
         await assertPrivateResetDirectory(stageParent);
-        if (await exists(source)) throw Error('A backup with the original name appeared; retain deletion intent for inspection');
+        if (await entryExists(source)) throw Error('A backup with the original name appeared; retain deletion intent for inspection');
     };
     await currentContext();
-    if (await exists(stage)) {
+    if (await entryExists(stage)) {
         if (jsonSha256(await resetRootIdentity(stage)) !== jsonSha256(pending.identity))
             throw Error('Backup deletion staging changed; no deletion performed');
         await removeOwnedTree(stage);
-        await sync(stageParent);
+        await syncDirectory(stageParent);
     }
     await currentContext();
-    if (await exists(stage)) throw Error('Backup deletion staging remains; retain its pending intent');
+    if (await entryExists(stage)) throw Error('Backup deletion staging remains; retain its pending intent');
     await fs.unlink(path.join(home, backupDeletionPendingName));
-    await sync(home);
+    await syncDirectory(home);
     return { backupId: pending.backupId, deleted: true, permanent: true, backup: null };
 }
 export async function deleteResetBackup(home: string, backupId: string, fingerprint: string) {
     return withResetOwner(home, async () => {
         await noActiveReset(home);
-        if (await exists(path.join(home, backupDeletionPendingName)))
+        if (await entryExists(path.join(home, backupDeletionPendingName)))
             throw Error(`Backup deletion interrupted. Run ${resetRecoveryCommand(home, 'backup-recover')}`);
         const current = await inspectBackup(home, backupId);
         if (current.fingerprint !== fingerprint) throw Error('Reviewed reset backup changed; review its current identity before deletion');
         const stageParent = path.join(home, 'reset-deletions');
-        if (!await exists(stageParent)) await fs.mkdir(stageParent, { mode: 0o700 });
+        if (!await entryExists(stageParent)) await fs.mkdir(stageParent, { mode: 0o700 });
         await assertPrivateResetDirectory(stageParent);
         const pending = deletion({
             format: 'gitjig-reset-backup-deletion-1', home, backupId, transactionId: randomUUID(), identity: current.identity,
@@ -163,7 +155,7 @@ export async function deleteResetBackup(home: string, backupId: string, fingerpr
 export async function recoverResetBackupDeletion(home: string) {
     return withResetOwner(home, async () => {
         const file = path.join(home, backupDeletionPendingName);
-        if (!await exists(file)) return { recovered: 'nothing-pending' as const, deleted: false };
+        if (!await entryExists(file)) return { recovered: 'nothing-pending' as const, deleted: false };
         const pending = await readResetMetadata(file) as Deletion;
         if (!validDeletion(home, pending)) throw Error('Invalid retained backup deletion intent');
         return withPendingDeletion(home, pending, () => finishDeletion(home, pending));

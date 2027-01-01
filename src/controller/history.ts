@@ -5,7 +5,7 @@ import { historicalRoleInputBody } from '../workflow/role-input.js';
 import { restoreSourceInventory } from '../workflow/source-inventory.js';
 import { legacyRolePromptBytes, nativeRolePromptDeclaration, readRolePromptAdmission } from '../workflow/role-prompt-admission.js';
 import { parseUniqueJson } from '../workflow/json.js';
-import type { Role } from '../workflow/types.js';
+import type { NativeCheckpoint, Role } from '../workflow/types.js';
 import fs from 'node:fs/promises';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
 import { operationalLimitSettings } from '../app/operational-limits.js';
@@ -13,12 +13,7 @@ import type { FileEntry } from '@earendil-works/pi-coding-agent';
 import { expandNativeTransport } from '../workflow/native-transport.js';
 import { jsonSha256, sha256 } from '../shared/digest.js';
 import { jsonByteLength, sameJson } from '../shared/values.js';
-export interface NativeHistoryCheckpoint {
-    sessionId: string;
-    leafId: string;
-    bytes: number;
-    sha256: string;
-}
+export type NativeHistoryCheckpoint = NativeCheckpoint;
 interface NativeHistoryRecovery { sessionId: string; ownerInput: string }
 /** Entries and checkpoint describe the same bounded bytes, without reopening the path. */
 export async function readNativeHistorySnapshot(file: string, expected?: NativeHistoryCheckpoint, recovery?: NativeHistoryRecovery) {

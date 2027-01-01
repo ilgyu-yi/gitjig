@@ -12,11 +12,11 @@ import { sourcePublicationReader } from './source-publication-reader.js';
 import type { SourceSnapshotAnchor } from './source-snapshot-records.js';
 import { isSourceSaveBranchName, resolveCapturedGitBasis, type CapturedGitBasis } from './source-save-basis.js';
 import { writeSourceProposalArtifact, verifySourceProposalArtifactBytes, verifySourceProposalArtifact, type SourceProposalArtifact } from './source-proposal-artifact.js';
-import { assertObservedSourcePolicy, type SourceGitRoute } from '../effects/source-policy.js';
+import { assertObservedSourcePolicy, assertSourceReferences, type SourceGitRoute } from '../effects/source-policy.js';
 import { inspectSourceCapture, assertSourceCaptureMetadata, sourceCaptureLimits } from '../effects/source-snapshot-projection.js';
 import type { NativeGitInitializedProof, SourceBranchTarget, SourceSnapshotProjectionReceipt } from '../effects/types.js';
 import { jsonSha256 } from '../shared/digest.js';
-import { isUuid, jsonByteLength, sameJson } from '../shared/values.js';
+import { isPageSize, isUuid, jsonByteLength, sameJson } from '../shared/values.js';
 
 export type SourceSnapshotPreparationStage = 'basis' | 'snapshot' | 'preview';
 export interface SourceSnapshotPreparationControls extends SourceNativeProfileControls {
@@ -410,6 +410,7 @@ export class SourceSnapshotProposals {
             };
             const assertCurrent = () => {
                 assertScope(); assertObservedSourcePolicy(body.target); this.initializedCurrent(body);
+                assertSourceReferences(body.target.commonDirectory, body.target.destinationRef, body.target.objectFormat, true);
                 assertSourceCaptureMetadata(base); assertSourceCaptureMetadata(candidate);
             };
             assertCurrent(); return { anchor, native, assertCurrent, assertScope };
@@ -498,7 +499,7 @@ export class SourceSnapshotProposals {
     }
     list(input: { workId: string; after?: string; limit?: number }) {
         this.open(); this.workOperand(input.workId); const limit = input.limit ?? 25;
-        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || input.after !== undefined && !isUuid(input.after))
+        if (!isPageSize(limit) || input.after !== undefined && !isUuid(input.after))
             throw Error('Bounded exact proposal cursor required');
         const cursor = input.after && this.h.store.one("SELECT rowid FROM change_versions WHERE id=? AND work=? AND kind='source-snapshot-proposal'",
             input.after, input.workId);

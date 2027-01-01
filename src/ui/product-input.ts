@@ -1,10 +1,44 @@
 import { ExtensionInputComponent } from '@earendil-works/pi-coding-agent';
-import { Input, Text, getKeybindings, type TUI } from '@earendil-works/pi-tui';
+import { Input, Text, getKeybindings, wrapTextWithAnsi, type TUI } from '@earendil-works/pi-tui';
 import { chrome } from './chrome.js';
 import { displayKeys } from './command-key.js';
 import { uiText, type UiLocale } from './i18n.js';
+import { quoteText } from './inspection-text.js';
+
+// The SDK form uses two columns of padding, borders, spacing, an input and a key hint.
+export function fieldLayout(title: string, issue: string | undefined, size: { columns: number; rows: number }) {
+    const height = (text: string) => wrapTextWithAnsi(text, Math.max(1, size.columns - 2)).length;
+    return { height, available: size.rows - 10 - height(title) - (issue ? height(issue) : 0) };
+}
+
 export function acceptsSingleLineInput(value: string): boolean {
     return !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/u.test(value);
+}
+
+/** A first entry replaces the suggestion. Keep editable user text for subsequent corrections. */
+export async function readSuggestedInput(
+    host: {
+        input(title: string, value: string, description?: string): Promise<string | undefined>;
+        inputSize?(): { columns: number; rows: number };
+    },
+    locale: UiLocale, title: string, suggestion: string | undefined, description?: string,
+    reviewHidden?: (quoted: string) => Promise<boolean>,
+) {
+    if (!suggestion || !acceptsSingleLineInput(suggestion))
+        return host.input(title, '', description);
+    const quoted = quoteText(suggestion);
+    const hint = uiText(locale, 'common.suggestion', { value: quoted });
+    const fits = (text: string) => {
+        if (!host.inputSize) return true;
+        const { height, available } = fieldLayout(title, undefined, host.inputSize());
+        return height(text) <= available;
+    };
+    const detail = description ? hint + '\n' + description : hint;
+    const visible = fits(hint);
+    const entered = await host.input(title, '', visible ? fits(detail) ? detail : hint : uiText(locale, 'common.reviewSuggestion'));
+    if (entered !== '') return entered;
+    if (visible && fits(hint)) return suggestion;
+    return await reviewHidden?.(quoted) ? suggestion : undefined;
 }
 
 export async function readSingleLineInput(
@@ -40,7 +74,7 @@ export function productInput(title: string, value: string, submit: (value: strin
     pasteIssue?: string, locale?: UiLocale): ExtensionInputComponent {
     if (!acceptsSingleLineInput(value))
         throw Error('This single-line form cannot edit a default containing control characters or line breaks; use the explicit CLI or advanced configuration path');
-    let warning: Text | undefined;
+    let warning = false;
     const component = new ExtensionInputComponent(title, undefined, entered => {
         if (!warning)
             submit(entered);
@@ -49,28 +83,32 @@ export function productInput(title: string, value: string, submit: (value: strin
     if (locale) localizeInputHint(component, locale);
     if (value)
         component.handleInput(`\x1b[200~${value}\x1b[201~`);
-    if (pasteIssue) {
-        // ProcessTerminal delivers a complete bracketed paste. Inspect its literal
-        // payload before the SDK's one-line input can normalize tabs or newlines.
-        const fields = component.children.filter((child): child is Input => child instanceof Input);
-        if (fields.length !== 1) throw Error('Expected one public SDK input in the product form');
-        const field = fields[0]!, handleInput = component.handleInput.bind(component);
-        component.handleInput = data => {
-            const pasted = data.startsWith('\x1b[200~') && data.endsWith('\x1b[201~') ? data.slice(6, -6) : undefined;
-            if (pasted !== undefined && !acceptsSingleLineInput(pasted)) {
-                if (!warning) { warning = new Text(pasteIssue, 1, 0); component.addChild(warning); }
-                tui.requestRender();
-                return;
-            }
-            // The submit callback stays closed until a real edit or valid paste
-            // clears the warning; the SDK still owns confirmation key handling.
-            const before = field.getValue();
-            handleInput(data);
-            if (warning && (pasted !== undefined || field.getValue() !== before)) {
-                component.removeChild(warning);
-                warning = undefined;
-            }
-        };
-    }
+    // ProcessTerminal delivers a complete bracketed paste. Every SDK input here
+    // is single-line. Reject lossy normalization before it can change the operand.
+    const fields = component.children.filter((child): child is Input => child instanceof Input);
+    if (fields.length !== 1) throw Error('Expected one public SDK input in the product form');
+    const field = fields[0]!, handleInput = component.handleInput.bind(component);
+    const issue = new Text(pasteIssue ?? uiText(locale ?? 'en', 'common.singleLine'), 1, 0);
+    // Borrow the description row while correction is required so a long
+    // project path cannot push the warning or input off a compact screen.
+    const index = component.children.indexOf(field);
+    const context = description && component.children[index - 2] instanceof Text ? component.children[index - 2] : undefined;
+    const position = context ? index - 2 : index;
+    component.handleInput = data => {
+        const pasted = data.startsWith('\x1b[200~') && data.endsWith('\x1b[201~') ? data.slice(6, -6) : undefined;
+        if (pasted !== undefined && !acceptsSingleLineInput(pasted)) {
+            if (!warning) component.children.splice(position, context ? 1 : 0, issue);
+            warning = true;
+            tui.requestRender();
+            return;
+        }
+        const before = field.getValue();
+        handleInput(data);
+        if (warning && field.getValue() !== before) {
+            component.children.splice(position, 1, ...context ? [context] : []);
+            warning = false;
+            tui.requestRender();
+        }
+    };
     return component;
 }

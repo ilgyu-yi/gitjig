@@ -8,6 +8,7 @@ import { ownedInputPathSchemaPattern } from './owned-input-path.js';
 import { subjectActionSchema } from './subject-actions.js';
 import type { PlanningGrammar, Role, SourceFitRequirement, RoleOutputConstraints } from './types.js';
 import { captureHistoricalBaselineInput } from './historical-baseline.js';
+import { freezeJson } from '../shared/values.js';
 /** Structural guidance only. Strict protocol checks retain byte/path/identity and cross-field semantics. */
 export type Shape = Readonly<{
     type: string;
@@ -35,14 +36,6 @@ export type Shape = Readonly<{
     uniqueItems?: boolean;
     pattern?: string;
 }>;
-function freeze<T>(value: T): T {
-    if (value && typeof value === 'object') {
-        for (const child of Object.values(value))
-            freeze(child);
-        Object.freeze(value);
-    }
-    return value;
-}
 const text: Shape = { type: 'string', minLength: 1, maxLength: 32768 };
 // Byte and UTF16 constraints are intentionally still enforced by the strict parser.
 const literal: Shape = { type: 'string' };
@@ -57,7 +50,7 @@ const ownedPath: Shape = {
 const ownedPaths = list(ownedPath);
 const enumeration = (values: readonly unknown[]): Shape => ({ type: 'string', enum: values });
 const object = (properties: Record<string, Shape>, required = Object.keys(properties)): Shape => ({ type: 'object', properties, required, additionalProperties: false });
-export const protocolEnums = freeze({
+export const protocolEnums = freezeJson({
     roles: ['planner', 'challenger', 'adjudicator', 'implementer', 'reviewer', 'repairer', 'confirmer'],
     observation: ['return', 'rejection'], caseKind: ['healthy', 'adverse'], reviewer: ['reviewer'],
     amendmentBasis: ['fixture-defect', 'owner-requirement-revision'],
@@ -353,7 +346,7 @@ const consumerReplacement = {
     ...literal, minLength: 1, maxLength: 65536,
     description: 'The exact complete replacement UTF-8 text of the single indicated consumer file. Introduce the predicted defect without changing unrelated behavior.'
 };
-export const protocolShapes = freeze({
+export const protocolShapes = freezeJson({
     requirement, observation, caseInput, verificationCase, check, baselineCheck, expectationCheck,
     caseDeclarationCheck, controlCheck, reviewerControlCheck, consumerControl, reviewerControl, consumerReplacement, plan, verification,
     reviewPosition, checkAmendment, checkResolution, criteriaDecision, finding, reproduction, mechanicalPatch, scope, decision, planRepair,
@@ -362,7 +355,7 @@ export const protocolShapes = freeze({
     nit, assertion, caseResult, checkOutput
 });
 const common = { version: { type: 'integer', const: 1 } as Shape, summary: text, findings: list(finding), assessedScope: list(scope) };
-export const roleShapes: Readonly<Record<Role, Shape>> = freeze({
+export const roleShapes: Readonly<Record<Role, Shape>> = freezeJson({
     planner: object({ ...common, plan }),
     challenger: object({ ...common, alternatives: texts }),
     adjudicator: object({

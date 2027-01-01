@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {openController} from '../../dist/controller/index.js';
+import {captureGovernedAssignmentInput, consumeGovernedAssignmentInput} from '../../dist/controller/assignment-authority.js';
 
 /** Controlled parent standing; original child admission/capture/cancellation are actual.
  * No model, engine, completed procedure or source-code mutation is claimed here.
@@ -27,15 +28,19 @@ export async function ownerAssignmentCancellationWorld(t) {
         c.setConversationParent({childId:target,parentId:coordinator,expectedRevision:0});
         s.run('INSERT INTO sources VALUES(?,?,?,?)',instruction,target,JSON.stringify({kind:'agent-assignment',actor:sourceActor,event:assignment}),'Original assigned fixture request');
         s.run('INSERT INTO conversation_inputs VALUES(?,?,?,?,?,?,?,?,?)',input,target,0,null,instruction,'QUEUED','idle','Original assigned fixture request',JSON.stringify({assignment}));
-        s.run('INSERT INTO conversation_assignments VALUES(?,?,?,?,?,?)',assignment,coordinator,target,null,'QUEUED',JSON.stringify({source:sourceActor,operation:'change',projectId:'P',instructionsSource:instruction,inputId:input,resultDependency}));
+        s.run('INSERT INTO conversation_assignments VALUES(?,?,?,?,?,?)',assignment,coordinator,target,null,'QUEUED',JSON.stringify({
+            source:sourceActor,operation:'change',projectId:'P',instructionsSource:instruction,inputId:input,resultDependency,
+            delegationRoot:sourceActor.workId,observedTargetRevision:0,targetGeneration:0
+        }));
+        const dispatch = captureGovernedAssignmentInput(s, assignment);
         if(resultDependency)s.run('INSERT INTO conversation_dependencies VALUES(?,?,?,?,?,?)',dependency,coordinator,target,assignment,'PENDING',JSON.stringify({source:sourceActor}));
         const work=await c.changeCore.begin({projectId:'P',request:'Original assigned fixture request'},{kind:'agent-governed-assignment',actor:sourceActor,delegationRoot:sourceActor.workId,sourceEvent:instruction,conversationId:target,assignmentId:assignment});
         const run=s.one('SELECT id FROM runs WHERE work=?',work.workId);
         s.run('UPDATE conversation_state SET work=?,data=? WHERE conversation=?',work.workId,JSON.stringify({runId:run.id}),target);
+        consumeGovernedAssignmentInput(s, assignment, work.workId, dispatch);
         s.run("UPDATE change_state SET phase='BLOCKED' WHERE work=?",work.workId);
         const data=JSON.parse(s.one('SELECT data FROM conversation_assignments WHERE id=?',assignment).data);
         s.run('UPDATE conversation_assignments SET state=?,data=? WHERE id=?',state,JSON.stringify({...data,result:{phase:'BLOCKED',reviewReady:false}}),assignment);
-        s.run('UPDATE conversation_inputs SET state=?,work=? WHERE id=?','DISPATCHED_WORKFLOW',work.workId,input);
         if(resultDependency&&state==='COMPLETE')s.run("UPDATE conversation_dependencies SET state='RESOLVED' WHERE id=?",dependency);
         return {target,assignment,work:work.workId,dependency,input,instruction};
     };

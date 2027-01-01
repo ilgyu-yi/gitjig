@@ -1,13 +1,13 @@
-import { validateManifest } from './capture.js';
-import { delta, effective, hash } from './change-files.js';
-import type { ChangeResultView } from './change-types.js';
+import { delta, hash, verifiedVersionManifest } from './change-files.js';
+import type { ChangeResultView, RecordedCheck } from './change-types.js';
+import type { checkOutputDiagnosis } from './check-cases.js';
 import { providerUsageLimit, providerUsageLimitRole } from '../workflow/provider-failure.js';
 import { isRecord, jsonByteLength } from '../shared/values.js';
 
 /** Recorded process/report facts are independent of coverage, verdict and repair eligibility.
  * Never infer a process start from cancellation, or a failure's cause from stderr.
  */
-export function recordedCheckProduction(data: unknown): NonNullable<ChangeResultView['checks']['entries'][number]['production']> {
+export function recordedCheckProduction(data: unknown): NonNullable<RecordedCheck['production']> {
     const actual = isRecord(data) && isRecord(data.actual) ? data.actual : undefined;
     const termination = actual?.termination;
     const knownTermination = termination === 'timeout' || termination === 'aborted' || termination === 'output-limit';
@@ -23,9 +23,50 @@ export function recordedCheckProduction(data: unknown): NonNullable<ChangeResult
     };
 }
 
+export interface CheckOutputFailure {
+    receiptId: string;
+    runId: string;
+    checkId: string;
+    checkBinding: string;
+    candidateVersion: string;
+    verificationVersion: string;
+    production: NonNullable<RecordedCheck['production']>;
+    diagnosis: ReturnType<typeof checkOutputDiagnosis>;
+}
+
+type CheckDiagnostics = Pick<RecordedCheck, 'unavailableReason' | 'stderrExcerpt' | 'outputIssues' | 'outputIssueIds'>;
+
+/** Only rejected reports may show owner-requested stderr. Accepted reports provide structural details. */
+export function recordedCheckDiagnostics(failure: CheckOutputFailure | undefined, ownerStderr: unknown): CheckDiagnostics {
+    if (!failure) return {};
+    const result: CheckDiagnostics = { unavailableReason: 'output-contract' };
+    if (failure.production.report === 'rejected' && typeof ownerStderr === 'string') {
+        const stderr = ownerStderr.trim();
+        const text = stderr.slice(0, 600).split('\n', 8).join('\n');
+        if (text) result.stderrExcerpt = { text, shortened: stderr.length > text.length };
+    }
+    if (failure.production.report !== 'accepted') return result;
+
+    const issues = { ...failure.diagnosis.counts };
+    delete issues['assertion-roster-size'];
+    delete issues['case-roster-size'];
+    if (Object.keys(issues).length) result.outputIssues = issues;
+    for (const { kind, id, omittedIdCharacters } of failure.diagnosis.problems) {
+        if (!id || omittedIdCharacters !== undefined || kind === 'assertion-roster-size' || kind === 'case-roster-size') continue;
+        result.outputIssueIds ??= {};
+        const ids = result.outputIssueIds[kind] ??= [];
+        if (ids.length < 2) ids.push(id);
+    }
+    return result;
+}
+
+export function isBaselineCheck(check: RecordedCheck) {
+    return check.target === 'base' && check.purpose === 'baseline';
+}
+
 /** One interpretation for recorded check outcomes in owner and agent views. */
-export function recordedCheckStatus(check: ChangeResultView['checks']['entries'][number]) {
-    const baseline = check.target === 'base' && check.purpose === 'baseline';
+export function recordedCheckStatus(check: RecordedCheck) {
+    const baseline = isBaselineCheck(check);
     return check.status === 'baseline-observed'
         ? baseline && check.observed ? 'baseline-observed' : 'unavailable'
         : check.status === 'pass' && (baseline || !check.passed) ? 'unavailable' : check.status;
@@ -107,9 +148,7 @@ export function resultEntries<T>(entries: readonly T[], maximumEntries = 100, ma
 
 /** Authenticate the retained worker manifests and their recorded comparison. */
 export function verifiedResultDelta(base: { hash: string; data: Record<string, any> }, candidate: { hash: string; data: Record<string, any> }) {
-    const before = validateManifest(base.data.manifest), after = validateManifest(candidate.data.manifest);
-    if (hash(effective(before)) !== base.hash || hash(effective(after)) !== candidate.hash)
-        throw Error('Selected snapshot manifest identity differs from its recorded version');
+    const before = verifiedVersionManifest(base), after = verifiedVersionManifest(candidate);
     const difference = delta(before, after);
     if (hash(difference) !== hash(candidate.data.delta))
         throw Error('Recorded candidate delta differs from its selected base and candidate manifests');

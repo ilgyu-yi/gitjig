@@ -1,48 +1,10 @@
-/** Actual Controller/Pi assignment/result admission; physical execution and model decisions are controlled. */
-import test, {after} from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {registerHooks} from 'node:module';
-import {pathToFileURL} from 'node:url';
-import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
-import {scripted} from './effect-fixture.mjs';
-
-const root=await temporaryDirectory('completed-assignment-feedback'),shim=path.join(root,'scope.mjs'),scopes=[];
-await fs.writeFile(shim,'export async function createScope(options){return globalThis.__completedFeedbackScope(options)}');
-registerHooks({resolve(specifier,context,next){
- if(context.parentURL?.endsWith('/controller/change-core.js')&&specifier.endsWith('/execution/container-scope.js'))return{url:pathToFileURL(shim).href,shortCircuit:true};
- return next(specifier,context);
-}});
-globalThis.__completedFeedbackScope=async options=>{
- const safe=p=>{const full=path.resolve(options.workRoot,p);assert.ok(full===options.workRoot||full.startsWith(options.workRoot+path.sep));return full;};
- const scope={workspaceRoot:options.workRoot,containerId:'controlled-'+randomUUID(),validatePath:safe,
-  readFile:p=>fs.readFile(safe(p),'utf8'),access:(p,m)=>fs.access(safe(p),m),writeFile:(p,c)=>fs.writeFile(safe(p),c),mkdir:p=>fs.mkdir(safe(p),{recursive:true}),exec:()=>assert.fail('No host execution of authored code'),closed:false,
-  async execute(command){assert.equal(command,'node check.cjs');const descriptor=JSON.parse(await fs.readFile(path.join(options.inputRoot,'verification-cases.json'),'utf8')),value=Number((await fs.readFile(safe('consumer.cjs'),'utf8')).match(/exports=(\d+)/)[1]),expected=Number(descriptor.cases[0].declaration.expected.value);return{exitCode:0,stdout:JSON.stringify({version:1,assertions:[{id:expected===4?'four':'three',passed:value===expected}],cases:descriptor.cases.map(c=>({id:c.id,inputDigest:c.inputDigest,observed:{kind:Number(c.declaration.input.literalUtf8)===value?'return':'rejection',value:String(value)}}))}),stderr:''};},
-  async close(){scope.closed=true;return{state:'removed'}}};scopes.push(scope);return scope;
-};
-const {structuredAssignmentWorld}=await import('./structured-assignment-fixture.mjs');
-after(async()=>{assert.ok(scopes.every(scope=>scope.closed));delete globalThis.__completedFeedbackScope;await fs.rm(root,{recursive:true,force:true});});
-const toolResult=(context,name)=>{const row=context.messages.filter(m=>m.role==='toolResult'&&m.toolName===name).at(-1);assert.ok(row);const text=row.content.filter(p=>p.type==='text').map(p=>p.text).join('');return{isError:!!row.isError,value:row.isError?text:JSON.parse(text)};};
-
-async function readyFixture(t){
- const f=await structuredAssignmentWorld(t,{originalGovernedDispatch:true,maxAssignments:1,runtimeProfile:{dockerBinary:process.execPath,dockerContext:'controlled',image:'sha256:'+'a'.repeat(64)}}),c=f.c,s=c.store;
- await fs.writeFile(path.join(f.root,'source/consumer.cjs'),'module.exports=2;\n');await fs.writeFile(path.join(f.root,'source/check.cjs'),'// controlled physical check\n');
- let step=0,assignment,action;
- const model=scripted(context=>{
-  return action(context);
- });
- action=()=>step++===0?{tool:{name:'conversation_assign',arguments:{projectId:'P',operation:'change',instructions:'Consumer exports3 using its existing checker; obtain checks and independent review.'}}}:{text:'Original task allocated.'};
- // Isolate reentry from the synthetic model's context ceiling; no live capacity claim.
- model.definition.models[0].contextWindow=200000;
- model.provider='completed-feedback-'+randomUUID();model.definition.api='completed-feedback-api-'+randomUUID();
- const turn=async(text,conversationId=f.parent)=>{await c.queueConversationInput({conversationId,expectedGeneration:c.inspectConversation(conversationId).generation,text,mode:'idle'});const result=await c.runConversation({conversationId,model});await c.ordinaryCore.drain();assert.equal(result.status,'delivered');};
- await turn('Delegate one code change through real governed checks and independent review.');
- assignment=s.one('SELECT * FROM conversation_assignments WHERE source_conversation=?',f.parent);assert.equal(assignment.state,'COMPLETE');
- const ready=c.inspectChange(assignment.work);assert.equal(ready.phase,'REVIEW_READY',JSON.stringify(ready.blocked));assert.equal(ready.reviewReady,true);assert.ok(s.one("SELECT id FROM check_runs WHERE work=? AND status='pass'",assignment.work));assert.ok(s.one("SELECT id FROM role_launches WHERE work=? AND role='reviewer' AND status='COMPLETE'",assignment.work));
- return{f,c,s,assignment,ready,model,turn,setAction(fn){action=fn;}};
-}
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {readyFixture,toolResult,targetSnapshot,inspectHeldFeedback,requestCorrection} from './completed-assignment-feedback-fixture.mjs';
 
 test('completed original accepts explicit corrective feedback through the same assignment at its creation ceiling',async t=>{
  const {f,c,s,assignment,turn,setAction}=await readyFixture(t);let step=0,status,acceptance,drives=0;
@@ -64,13 +26,44 @@ test('completed original accepts explicit corrective feedback through the same a
  f.pass();
 });
 
-function targetSnapshot(f){
- const {s,assignment:a}=f;
- return JSON.stringify({work:s.one('SELECT * FROM works WHERE id=?',a.work),assignment:s.one('SELECT * FROM conversation_assignments WHERE id=?',a.id),
-  inputs:s.all('SELECT * FROM conversation_inputs WHERE conversation=? ORDER BY rowid',a.target),sources:s.all('SELECT * FROM sources WHERE conversation=? ORDER BY rowid',a.target),directions:s.all('SELECT * FROM conversation_directions WHERE conversation=? ORDER BY rowid',a.target),
-  budgets:s.all('SELECT * FROM budgets WHERE lineage=? ORDER BY kind',a.work),target:s.one('SELECT * FROM conversation_state WHERE conversation=?',a.target),versions:s.all('SELECT * FROM change_versions WHERE work=? ORDER BY rowid',a.work),
-  assignmentIds:s.all('SELECT id FROM conversation_assignments ORDER BY rowid')});
-}
+test('cold change inspection distinguishes a held follow-up from the recorded review and preserves stronger holds',async t=>{
+ const f=await readyFixture(t),{c,s,assignment:a}=f;
+ await c.queueConversationInput({conversationId:a.target,expectedGeneration:c.inspectConversation(a.target).generation,
+  text:'Review a possible change to the required export before using the result.',mode:'idle'});
+ const pending=inspectHeldFeedback(f);
+ // Alter only this fixture inside a savepoint. An earlier review cannot bypass
+ // missing rules, unsettled cleanup or an exhausted allowance on the same work.
+ for(const [sql,check] of [
+  ["UPDATE change_state SET data=json_set(data,'$.contractsVersion','missing-rules') WHERE work=?",
+   view=>assert.equal(view.workflowCriteriaHold,'unavailable')],
+  ["UPDATE runs SET phase='UNKNOWN' WHERE work=?",
+   view=>assert.equal(c.inspectWorkRecovery(view.workId).recoveryHold.kind,'settlement')],
+  ["UPDATE budgets SET consumed=lim WHERE kind='execution' AND lineage=?",
+   view=>assert.match(view.nextAction,/Extend shared execution allowance/)],
+ ]){
+  s.run('SAVEPOINT test_hold');
+  try{
+   s.run(sql,a.work);
+   const held=c.inspectChange(a.work);
+   assert.equal(held.phase,'BLOCKED');
+   assert.equal(held.reviewReady,false);
+   assert.equal(held.recordedPhase,'REVIEW_READY');
+   assert.notEqual(held.nextAction,pending.nextAction);
+   check(held);
+  }finally{s.run('ROLLBACK TO test_hold');s.run('RELEASE test_hold');}
+ }
+ assert.deepEqual(c.inspectChange(a.work),pending);
+ await c.close();
+ const entry=process.env.GITJIG_TEST_CLI_ENTRY??path.resolve('dist/cli/entry.js');
+ const inspect=async()=>JSON.parse((await promisify(execFile)(process.execPath,[entry,'change','inspect','--work',a.work,'--home',f.f.home],{
+  env:{...process.env,HOME:f.f.root,TMPDIR:f.f.root,NODE_OPTIONS:'',NODE_PATH:''},maxBuffer:8*1024*1024,timeout:15000
+ })).stdout);
+ const cold=await inspect();
+ // Compare the complete public JSON, including checks and original accounting.
+ assert.deepEqual(cold,JSON.parse(JSON.stringify(pending)));
+ assert.deepEqual(await inspect(),cold);
+ f.f.pass();
+});
 for(const held of ['stale-direction','cancelled','unknown','active-producer','obsolete-target','wrong-assignment','coerced-assignment','wrong-operation','wrong-original-operation','wrong-work-kind','execution','resolution'])test('completed feedback preserves original state on '+held,async t=>{
  const f=await readyFixture(t),{c,s,assignment:a}=f;let step=0,before,answer;
  if(held==='cancelled'){s.run("UPDATE works SET state='CANCELLED' WHERE id=?",a.work);s.run("UPDATE conversation_assignments SET state='CANCELLED' WHERE id=?",a.id);}
@@ -91,22 +84,36 @@ for(const held of ['stale-direction','cancelled','unknown','active-producer','ob
  }finally{if(controlledRun)s.run("UPDATE runs SET phase='SETTLED' WHERE id=?",controlledRun.id);}
 });
 
-test('completed feedback reaches a new reviewed publication with a separately reviewed owner allowance extension',async t=>{
- const f=await readyFixture(t),{c,s,assignment:a}=f,oldCandidate=f.ready.candidateVersion,oldResult=s.one('SELECT * FROM conversation_results WHERE conversation=? ORDER BY rowid DESC LIMIT 1',a.target),oldChecks=s.all('SELECT * FROM check_runs WHERE work=? ORDER BY rowid',a.work);let step=0,accepted;
- // A second complete planning/review cycle costs more than the remaining
- // default resolution allowance. Exercise the public owner action explicitly;
- // this is not evidence of two rounds completing inside the original limit8.
- const beforeAllowance=c.inspectWorkAllowance(a.work);
- c.extendWorkAllowance({expected:beforeAllowance,kind:'resolution',additional:2,reason:'Owner explicitly authorizes another bounded full verification/review cycle; retain all original spent usage.'});
- assert.equal(c.inspectWorkAllowance(a.work).resolution.consumed,beforeAllowance.resolution.consumed);
- assert.equal(c.inspectWorkAllowance(a.work).resolution.limit,beforeAllowance.resolution.limit+2);
- f.setAction(context=>{if(step++===0)return{tool:{name:'conversation_status',arguments:{conversationId:a.target}}};if(step===2){const status=toolResult(context,'conversation_status').value;return{tool:{name:'conversation_assign',arguments:{projectId:'P',operation:'change',conversationId:a.target,assignmentId:a.id,observedDirectionRevision:status.directionRevision,instructions:'Owner now requires value4 on this SAME existing task and checker. Independently assess changed source, preserve all original records and obtain fresh checks and review.'}}};}accepted=toolResult(context,'conversation_assign');return{text:'The same task has received the new owner input.'};});
- await f.turn('Please change the same retained result to value4 and independently verify it.');
- assert.equal(accepted.isError,false,JSON.stringify(accepted));assert.equal(accepted.value.reentry,true);assert.equal(accepted.value.assignmentId,a.id);
- const current=c.inspectChange(a.work);assert.equal(current.reviewReady,true,JSON.stringify(current.blocked));assert.notEqual(current.candidateVersion,oldCandidate);assert.ok(current.checks.some(x=>x.check_id==='value4'&&x.status==='pass'));
- assert.ok(s.one("SELECT id FROM role_launches WHERE work=? AND json_extract(data,'$.stage')='source-fit' AND status='COMPLETE'",a.work));
- const publication=s.one('SELECT * FROM conversation_results WHERE conversation=? ORDER BY rowid DESC LIMIT 1',a.target);assert.notEqual(publication.id,oldResult.id);assert.deepEqual(s.one('SELECT * FROM conversation_results WHERE id=?',oldResult.id),oldResult);for(const row of oldChecks)assert.deepEqual(s.one('SELECT * FROM check_runs WHERE id=?',row.id),row);
- assert.equal(s.one('SELECT state FROM conversation_assignments WHERE id=?',a.id).state,'COMPLETE');assert.equal(s.one('SELECT COUNT(*) n FROM conversation_assignments WHERE source_conversation=?',f.f.parent).n,1);assert.equal(s.one('SELECT COUNT(*) n FROM budgets WHERE consumed>lim OR reserved<>0').n,0);
+test('completed feedback cannot amend the original requirement on an agent claim alone',async t=>{
+ const raw='Change it to export 3. Keep the existing public interface.',seen=new Set();
+ const f=await readyFixture(t,({role,body,result})=>{
+  if(role){
+   const [turn]=body.context.delegatingOwnerSource.assignmentInputs;
+   assert.equal(turn.raw,raw);
+   assert.ok(body.context.requirementSourceIds.includes(turn.id));
+   seen.add(role);
+   if(role==='planner')result.plan.requirements[0].source=turn.id;
+  }
+  if(body?.context.stage!=='source-fit')return;
+  // Even an adjudicator calling this a scope change cannot supply owner authority.
+  for(const decision of result.inputDecisions)decision.impact='scope-change';
+ },raw);
+ const {assignment:a,c,s}=f;
+ assert.deepEqual(seen,new Set(['planner','challenger','adjudicator','implementer','reviewer']));
+ assert.equal(c.changeCore.version(f.ready.planVersion).data.plan.requirements[0].source,f.request.sourceId);
+ const original=s.all('SELECT * FROM conversation_results WHERE conversation=? ORDER BY rowid',a.target);
+ await requestCorrection(f,'Owner now requires value4. Update the original consumer and checker.');
+ const current=inspectHeldFeedback(f);
+ assert.equal(current.recordedNextAction,'source-fit');
+ assert.match(current.nextAction,/owner/i);
+ assert.equal(current.reviewReady,false);
+ assert.match(current.blocked.join(' '),/Scope change requires a verified owner input/);
+ assert.equal(current.candidateVersion,f.ready.candidateVersion);
+ assert.deepEqual(current.checks,f.ready.checks);
+ const held=c.inspectChangeResult(a.work).heldDirections;
+ assert.deepEqual(held.entries.map(row=>row.sourceOrigin),['agent-governed-reentry']);
+ for(const row of original)assert.deepEqual(s.one('SELECT * FROM conversation_results WHERE id=?',row.id),row);
+ assert.equal(s.one('SELECT COUNT(*) n FROM effect_operations WHERE work=?',a.work).n,0);
  f.f.pass();
 });
 

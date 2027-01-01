@@ -1,15 +1,16 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { capture, validateManifest } from './capture.js';
+import { capture, CaptureCancelled, CaptureTerminationUnconfirmed, validateManifest, type Manifest } from './capture.js';
 import { sameCapturePayload } from './change-files.js';
 import { privateDirectory } from './ownership.js';
-import { inspectLocalGit, localRoster } from './local-git.js';
+import { type inspectLocalGit, localRoster, prepareLocalGit } from './local-git.js';
 import { ControllerError, type Project, type WorkView, type ObservationResult } from './types.js';
 import { jsonSha256 } from '../shared/digest.js';
+import { sameJson } from '../shared/values.js';
 export interface LocalEvidenceSource {
     project: Project;
-    work: WorkView;
+    work: Omit<WorkView, 'runs'>;
     workGeneration: number;
     pending: boolean;
     capacityReleased: boolean;
@@ -71,9 +72,73 @@ export function originalLocalEvidence(before: LocalEvidenceSource, historical = 
         throw unavailable('Original command, result and captured-source bindings disagree');
     return { work, run, resultRow, result, observation, manifest, command, runtime };
 }
+/** Compare the same observed state across capture, cleanup and receipt creation.
+ * The index alone does not change when the developer saves another edit. */
+export function localGitBinding(git: Awaited<ReturnType<typeof inspectLocalGit>>) {
+    const { head, branch, detached, upstream, changes, index, mergePending } = git;
+    return jsonSha256([head, branch, detached, upstream, changes, index!.fingerprint, mergePending]);
+}
+
+type CaptureEntry = Manifest['files'][number] | Manifest['directories'][number] | NonNullable<Manifest['dependencyLinks']>[number];
+function* capturedEntries(manifest: Manifest): Generator<CaptureEntry> {
+    yield* manifest.files;
+    yield* manifest.directories;
+    yield* manifest.dependencyLinks ?? [];
+}
+
+/** Explain a stale capture without disclosing file contents or link targets.
+ * Consume the staged comparison's lookup and prioritize paths outside .git. */
+function describeSourceChanges(original: Manifest, current: Map<string, CaptureEntry>) {
+    type Change = { path: string; change: 'added' | 'removed' | 'modified' | 'mode' | 'type' | 'link' };
+    const project: Change[] = [], git: Change[] = [];
+    let total = 0, gitMetadata = 0;
+    const record = (path: string, change: Change['change']) => {
+        const metadata = path === '.git' || path.startsWith('.git/');
+        total++;
+        if (metadata) gitMetadata++;
+        const sample = metadata ? git : project;
+        if (sample.length < 100) sample.push({ path, change });
+    };
+    for (const before of capturedEntries(original)) {
+        const entry = current.get(before.path);
+        if (!entry) {
+            record(before.path, 'removed');
+            continue;
+        }
+        current.delete(entry.path);
+        if (sameJson(before, entry)) continue;
+        if (('target' in entry) !== ('target' in before) || ('sha256' in entry) !== ('sha256' in before))
+            record(entry.path, 'type');
+        else if ('target' in entry)
+            record(entry.path, 'link');
+        else if ('mode' in before && entry.mode !== before.mode && (!('sha256' in entry) || 'sha256' in before && entry.sha256 === before.sha256))
+            record(entry.path, 'mode');
+        else record(entry.path, 'modified');
+    }
+    for (const path of current.keys()) record(path, 'added');
+    const paths = project.concat(git).slice(0, 100);
+    return { total, gitMetadata, paths, remaining: total - paths.length };
+}
+
+type IndexMismatch = 'missing' | 'type' | 'content' | 'mode' | 'content-and-mode';
+
+function correspondenceAction(currentSource: boolean, mismatches: number, mergePending: boolean) {
+    if (mismatches)
+        return 'Compare the staged files with the intended working files. For byte differences, check unstaged edits, line endings and Git conversions. ' +
+            'Resolve the mismatches before repeating the check. Recheck correspondence after any changes.';
+    if (!currentSource)
+        return 'Review the changed capture paths, including Git metadata and files outside the index. Run the applicable check again on the intended source.';
+    if (mergePending)
+        return 'This worktree has a pending merge. Use trusted Git to review it. Candidate recording supports only a normal single-parent commit or an initial commit.';
+    return 'Assess command adequacy and review the actual staged diff. Commit separately with trusted Git; this result is not a commit authorization.';
+}
+
+export type LocalCheckEvidence = Awaited<ReturnType<typeof inspectLocalEvidence>>['evidence'];
 /** Read-only correspondence; lifecycle is owned and joined by the calling controller. */
 export async function inspectLocalEvidence(input: {
     read: () => LocalEvidenceSource;
+    /** Candidate preparation evaluates the same native observation that owns the index. */
+    assertPrepared?: (git: Awaited<ReturnType<typeof inspectLocalGit>>) => void;
     installationHome: string;
     projectRoots: readonly string[];
     gitBinary: string;
@@ -98,35 +163,50 @@ export async function inspectLocalEvidence(input: {
         project: before.project, gitBinary: input.gitBinary, projectRoots: input.projectRoots,
         installationHome: input.installationHome, signal: input.signal, includeIndex: true
     };
-    const git = await inspectLocalGit(gitInput), index = git.index!;
-    if (index.intentToAdd || index.entries.some(e => e.stage !== 0 || !['100644', '100755'].includes(e.mode) || /^0+$/u.test(e.oid)))
-        throw unavailable('Index contains intent-to-add, conflict, symlink, gitlink or unsupported entries; exact regular-file correspondence is unavailable');
+    const readGit = await prepareLocalGit(gitInput);
+    const git = await readGit(), index = git.index!;
+    input.assertPrepared?.(git);
+    if (index.intentToAdd)
+        throw new ControllerError('LOCAL_EVIDENCE_UNAVAILABLE', 'Index contains intent-to-add entries. Git has not staged their contents.',
+            'Review the staged diff. Stage the intended files or clear their intent-to-add markers with Git, then check the intended source again.',
+            work.workId);
+    if (index.entries.some(e => e.stage !== 0 || !['100644', '100755'].includes(e.mode) || /^0+$/u.test(e.oid)))
+        throw unavailable('Index contains conflicts, symlinks, gitlinks or unsupported entries. Exact regular-file correspondence is unavailable.');
     const inputs = path.join(input.installationHome, 'inputs');
     await privateDirectory(inputs);
     const temporary = await fs.mkdtemp(path.join(inputs, 'local-evidence-'));
     let quarantine = false;
+    let evidence;
     try {
         let current;
         try {
             current = validateManifest(await capture(source, temporary, before.project.captureProfile, input.signal).result);
         }
         catch (error) {
-            if (String(error).includes('UNKNOWN_CAPTURE')) {
+            if (error instanceof CaptureTerminationUnconfirmed) {
                 quarantine = true;
                 throw new ControllerError('LOCAL_EVIDENCE_CLEANUP_UNKNOWN', 'Evidence capture termination is unconfirmed',
                     'Retain and reconcile the exact private capture tree before maintenance: ' + temporary);
             }
+            if (error instanceof CaptureCancelled) input.signal.throwIfAborted();
             throw unavailable('Current source capture failed or was interrupted; no correspondence result is available');
         }
         assertCurrent();
         await assertRoot();
-        const files = new Map(current.files.map(file => [file.path, file]));
-        const mismatches: string[] = [];
+        const entries = new Map<string, CaptureEntry>();
+        for (const entry of capturedEntries(current)) entries.set(entry.path, entry);
+        // Keep one bounded sample in index order while comparing every entry.
+        const mismatches: { path: string; reason: IndexMismatch }[] = [];
+        let remainingMismatches = 0;
+        const mismatch = (path: string, reason: IndexMismatch) => {
+            if (mismatches.length < 100) mismatches.push({ path, reason });
+            else remainingMismatches++;
+        };
         for (const entry of index.entries) {
             input.signal.throwIfAborted();
-            const file = files.get(entry.path);
-            if (!file) {
-                mismatches.push(entry.path);
+            const file = entries.get(entry.path);
+            if (!file || !('sha256' in file)) {
+                mismatch(entry.path, file ? 'type' : 'missing');
                 continue;
             }
             const actualMode = file.mode & 0o100 ? '100755' : '100644';
@@ -140,34 +220,30 @@ export async function inspectLocalEvidence(input: {
             }
             if (bytes !== file.size || content.digest('hex') !== file.sha256)
                 throw unavailable('Private captured file no longer matches its original worker manifest');
-            if (blob.digest('hex') !== entry.oid || actualMode !== entry.mode)
-                mismatches.push(entry.path);
+            const contentDiffers = blob.digest('hex') !== entry.oid, modeDiffers = actualMode !== entry.mode;
+            if (contentDiffers) mismatch(entry.path, modeDiffers ? 'content-and-mode' : 'content');
+            else if (modeDiffers) mismatch(entry.path, 'mode');
         }
-        const later = await inspectLocalGit(gitInput);
-        assertCurrent();
-        await assertRoot();
-        if (git.head !== later.head || git.branch !== later.branch || index.fingerprint !== later.index!.fingerprint)
-            throw unavailable('Git HEAD, branch or full index changed during evidence inspection');
         const currentSource = sameCapturePayload(current, manifest), status = currentSource && !mismatches.length ? 'CURRENT' : 'STALE';
-        return {
+        evidence = {
             status, workId: work.workId, runId: run.id, resultId: resultRow.id, observationId: observation.id, command, cwd: result.actualCwd,
             scratchInput: result.scratchInput, runtime,
             provenanceHash: localEvidenceBinding(before), originalCapture: manifest.digest, currentCapture: current.digest,
             sourceMatches: currentSource,
+            ...(!currentSource ? { sourceChanges: describeSourceChanges(manifest, entries) } : {}),
             index: {
                 roster: localRoster(index.entries, true), fingerprint: index.fingerprint, objectFormat: index.objectFormat,
-                entries: index.entries.length, head: git.head, branch: git.branch, mismatchedPaths: mismatches.slice(0, 100),
-                remainingMismatches: Math.max(0, mismatches.length - 100)
+                entries: index.entries.length, head: git.head, branch: git.branch, detached: git.detached,
+                ...(git.mergePending ? { mergePending: true } : {}),
+                mismatchedPaths: mismatches.map(item => item.path), mismatchReasons: mismatches.map(item => item.reason), remainingMismatches
             },
             scope: 'Exact successful owner command against captured /work source, with current raw-file/index correspondence. Not test adequacy, review, commit approval or an immutable commit reservation.',
             limitations: [...result.limitations, ...git.limitations,
                 'Scratch remains mutable-or-unknown. Correspondence identifies captured source, not all command dependencies or test adequacy.',
-                'Capture includes all original source entries, including Git metadata, ignored and untracked files; any captured change conservatively makes source evidence stale.',
+                'Capture includes Git metadata inside this worktree, ignored files and untracked files. Changes to captured entries make source evidence stale.',
                 'Extra captured non-index files remain execution context and are not claimed as committed product.',
                 'Inspection is non-atomic; a future commit action must revalidate original evidence and its actual candidate.'],
-            nextAction: status === 'CURRENT'
-                ? 'Assess command adequacy and review the actual staged diff. Commit separately with trusted Git; this result is not a commit authorization.'
-                : 'Inspect changed source or index mappings and run the applicable command again for the intended candidate; preserve the old result as historical evidence.'
+            nextAction: correspondenceAction(currentSource, mismatches.length, !!git.mergePending)
         };
     }
     finally {
@@ -180,4 +256,15 @@ export async function inspectLocalEvidence(input: {
                     'Inspect and reconcile this private capture tree: ' + temporary);
             }
     }
+    // Removal can outlast the observation. Validate the source, Git state
+    // and original work only after the private tree has been released.
+    input.signal.throwIfAborted();
+    await assertRoot();
+    const later = await readGit();
+    await assertRoot();
+    assertCurrent();
+    const gitBinding = localGitBinding(git);
+    if (gitBinding !== localGitBinding(later))
+        throw unavailable('Git HEAD, branch, worktree status, merge state or full index changed during evidence inspection');
+    return { evidence, gitBinding, readGit };
 }

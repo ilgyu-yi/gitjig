@@ -1,8 +1,11 @@
-import { isPlanningGrammar } from './types.js';
+import {
+    isPlanningGrammar, type InputDecision, type Role, type RoleResult, type SourceFitReferences, type SourceFitRequirement,
+    type CriteriaRefreshRequirement, type ProposalApproval
+} from './types.js';
 import { sourceScopeVersion } from './source-scope.js';
 import { captureHistoricalBaselineInput } from './historical-baseline.js';
+import { freezeJson } from '../shared/values.js';
 import { historicalOriginalCriteriaManifest, type CriteriaDeliveryView } from './criteria-delivery.js';
-import type { InputDecision, Role, RoleResult, SourceFitReferences, SourceFitRequirement, CriteriaRefreshRequirement, ProposalApproval } from './types.js';
 import { sha256 } from '../shared/digest.js';
 /** Prospective review wire grammar. Historical absence keeps its original meaning. */
 export function captureReviewResolution(input: unknown): NonNullable<import('./types.js').RoleOutputConstraints['reviewResolution']> {
@@ -331,10 +334,11 @@ export function verificationReviewRequirements(role: Role, context: Record<strin
         });
     }));
 }
+export const maximumRequirementSourceIds = 1024;
 export function requirementSourceIds(context: Record<string, unknown>): readonly string[] | undefined {
     if (!Object.hasOwn(context, 'requirementSourceIds')) return undefined;
     const ids = context.requirementSourceIds;
-    if (!Array.isArray(ids) || !ids.length || ids.length > 1024 || ids.some(id => typeof id !== 'string' || !id.trim() || id.length > 32768) ||
+    if (!Array.isArray(ids) || !ids.length || ids.length > maximumRequirementSourceIds || ids.some(id => typeof id !== 'string' || !id.trim() || id.length > 32768) ||
         new Set(ids).size !== ids.length)
         throw new Error('Exact requirement source identities unavailable');
     return Object.freeze([...ids]);
@@ -375,10 +379,7 @@ export function captureProposalApproval(input: unknown): import('./types.js').Pr
     const proposal = structuredClone(value.proposal), encoded = JSON.stringify(proposal);
     if (Buffer.byteLength(encoded) > 128 * 1024 || sha256(encoded) !== value.proposalHash)
         throw Error('Bound proposal approval body changed or exceeds128KiB');
-    const freeze = (node: unknown): void => {
-        if (node && typeof node === 'object') { for (const child of Object.values(node)) freeze(child); Object.freeze(node); }
-    };
-    freeze(proposal);
+    freezeJson(proposal);
     return Object.freeze({
         version: 1, plannerOutputId: value.plannerOutputId, proposalHash: value.proposalHash,
         plannerOutputHash: value.plannerOutputHash, proposal

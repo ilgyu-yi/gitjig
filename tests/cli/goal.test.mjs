@@ -14,6 +14,10 @@ test('actual CLI manages durable goals before model/runtime availability',{timeo
   assert.match(cli(['goal','create','--conversation',cid,'--objective','Missing explicit endpoint','--criteria','["Owner must choose"]'],2).message,/endpoint/);assert.equal(cli(['goal','list']).length,0);
   const first=cli(['goal','create','--endpoint','response','--conversation',cid,'--objective','Retain owner intent','--criteria','["Observable completion"]','--turn-limit','4']);assert.equal(first.endpoint,'response');assert.equal(first.state,'READY');assert.equal(first.revision,1);assert.equal(first.startedAttempts,0);assert.equal(first.turnLimit,4);
   assert.match(cli(['goal','create','--endpoint','response','--conversation',cid,'--objective','Duplicate','--criteria','["No ambiguous goal"]'],2).message,/unfinished goal/);
+  const project=path.join(root,'project');await fs.mkdir(project);
+  cli(['project','register','--id','P','--root',project]);
+  const invalid=cli(['goal','run','--goal',first.goalId,'--revision','1','--delegate-projects','P,TYPO','--model-profile',path.join(root,'unread')],2);
+  assert.equal(invalid.error,'USAGE');assert.match(invalid.message,/--delegate-projects.*TYPO.*project list/);
   assert.deepEqual(cli(['goal','inspect','--goal',first.goalId]),first);assert.equal(cli(['goal','list']).length,1);
   const extended=cli(['goal','extend','--goal',first.goalId,'--revision','1','--units','2','--reason','Explicit owner extension']);assert.equal(extended.turnLimit,6);assert.equal(extended.startedAttempts,0);assert.equal(extended.revision,2);
   cli(['goal','pause','--goal',first.goalId,'--revision','1','--reason','Stale mutation'],2);assert.deepEqual(cli(['goal','inspect','--goal',first.goalId]),extended);
@@ -21,7 +25,12 @@ test('actual CLI manages durable goals before model/runtime availability',{timeo
   const revised=cli(['goal','revise','--endpoint','review-ready-change','--goal',first.goalId,'--revision','2','--objective','Revised owner intent','--criteria','["Current criterion","Retain history"]','--reason','Explicit definition update']);assert.equal(revised.endpoint,'review-ready-change');assert.equal(revised.revision,3);assert.equal(revised.objective,'Revised owner intent');assert.deepEqual(revised.criteria,['Current criterion','Retain history']);assert.equal(revised.turnLimit,6);
   cli(['goal','revise','--endpoint','response','--goal',first.goalId,'--revision','3','--objective','Invalid','--criteria','[]','--reason','Invalid input'],2);assert.deepEqual(cli(['goal','inspect','--goal',first.goalId]),revised);
   const paused=cli(['goal','pause','--goal',first.goalId,'--revision','3','--reason','Owner pause']);assert.equal(paused.state,'PAUSED');assert.equal(paused.revision,4);
+  const resume=revision=>cli(['goal','resume','--goal',first.goalId,'--revision',String(revision),'--model-profile',path.join(root,'unread')],2);
+  const stale=resume(revised.revision);
+  assert.equal(stale.error,'GOAL_REVISION_CHANGED');assert.ok(stale.recovery.includes('goal inspect --goal '+first.goalId));
   const cancelled=cli(['goal','cancel','--goal',first.goalId,'--revision','4','--reason','Owner withdrawal']);assert.equal(cancelled.state,'CANCELLED');assert.equal(cancelled.revision,5);assert.equal(cancelled.startedAttempts,0);assert.ok(cancelled.events.length>=first.events.length+4);
+  const terminal=resume(cancelled.revision);
+  assert.equal(terminal.error,'GOAL_TERMINAL');assert.match(terminal.message,/CANCELLED/);
   const next=cli(['goal','create','--endpoint','response','--conversation',cid,'--objective','New independent goal','--criteria','["Explicit new goal"]']);assert.notEqual(next.goalId,first.goalId);const listed=cli(['goal','list']);assert.equal(listed.length,2);assert.equal(listed.find(g=>g.goalId===first.goalId).state,'CANCELLED');
   const db=new DatabaseSync(path.join(home,'state/controller.sqlite'),{readOnly:true});try{assert.equal(db.prepare('PRAGMA user_version').get().user_version,9);for(const name of['works','runs','goal_attempts','goal_reviews','capacity_leases'])assert.equal(db.prepare('SELECT COUNT(*) AS n FROM '+name).get().n,0,name);}finally{db.close();}
   await assert.rejects(fs.access(path.join(home,'config/auth.json')),{code:'ENOENT'});

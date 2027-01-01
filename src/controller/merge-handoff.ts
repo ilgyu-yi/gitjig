@@ -5,6 +5,24 @@ import type { Store } from './store.js';
 import { settledMergeHttpRunSql } from './run-census.js';
 
 export const ownerHandoffMode = 'owner-github-pr/v1';
+export const mergeOutcomeReceipt = "kind IN ('merge-send','merge-correspondence','merge-candidate-observation')";
+
+type MergeRecord = { phase: string; data: Record<string, unknown> };
+
+export function isUnsentMerge(op: MergeRecord) {
+    const { dispatchRun, transportOutcome, mergedCommit, correspondence } = op.data;
+    return ['PREPARED', 'RESERVED', 'REFUSED'].includes(op.phase) &&
+        dispatchRun == null && transportOutcome == null && mergedCommit == null && correspondence == null;
+}
+
+export function isOwnerMergeRecord(data: Record<string, unknown>) {
+    return !['origin', 'ownerRoot', 'assignmentId', 'conversationId', 'reviewedAssignmentId', 'subjectContextFingerprint']
+        .some(key => Object.hasOwn(data, key));
+}
+
+export function definitelyUnsentMerge(store: Store, op: MergeRecord & { id: string }) {
+    return isUnsentMerge(op) && !store.one(`SELECT id FROM effect_receipts WHERE operation=? AND ${mergeOutcomeReceipt} LIMIT 1`, op.id);
+}
 
 type HandoffReceipt = { id: string; data: string | null };
 export type HandoffPublication = Pick<Partial<MergeView>, 'operationId' | 'mergedCommit' | 'receiptIds' | 'ownerHandoff'> & {
@@ -15,10 +33,7 @@ export type HandoffPublication = Pick<Partial<MergeView>, 'operationId' | 'merge
 };
 
 export function readSourceAdvanceRefusal(store: Store, op: { id: string; work: string; phase: string; data: Record<string, any> }) {
-    const data = op.data;
-    if (op.phase !== 'REFUSED' || data.kind !== 'github-merge' || data.dispatchRun != null || data.transportOutcome != null ||
-        data.mergedCommit != null || data.correspondence != null || store.one(`SELECT id FROM effect_receipts
-            WHERE operation=? AND kind IN ('merge-send','merge-correspondence','merge-candidate-observation') LIMIT 1`, op.id)) return;
+    if (op.phase !== 'REFUSED' || op.data.kind !== 'github-merge' || !definitelyUnsentMerge(store, op)) return;
     return sourceAdvanceRun(store, op.work, op.id);
 }
 
@@ -108,13 +123,39 @@ function readOwnerHandoff(store: Store, operationId: string, data: Record<string
     }
 }
 
-/** Trace confirmed source publications on a single receiver and original grant. */
-export function continuesSourcePublication(store: Store, work: string, mergeTarget: string, previousId: string, currentId: string): boolean {
-    if (typeof previousId !== 'string' || typeof currentId !== 'string' || previousId === currentId)
+/** An owner can lose the host between allocation and the first read. A queued
+ * agent assignment in the same phase still owns its own preparation. */
+function idleOwnerPreparation(store: Store, op: HandoffOriginal) {
+    const { ownerSnapshot, epoch, evidence } = op.data;
+    if (!isOwnerMergeRecord(op.data) || !ownerSnapshot || ownerSnapshot.workId !== op.work || !Number.isSafeInteger(epoch) || ownerSnapshot.epoch !== epoch ||
+        evidence?.workId !== op.work || typeof ownerSnapshot.source !== 'string' ||
+        Object.hasOwn(op.data, 'subject') || Object.hasOwn(op.data, 'handoffMode')) return false;
+    // Reauthorization can retain earlier unsuccessful GETs. Only completed
+    // preparation or a settled read without an observation can precede it.
+    return !!store.one(`SELECT w.id FROM works w JOIN effect_delegations g ON g.root=w.id
+        WHERE w.id=? AND w.source=? AND g.id=? AND g.target=? AND NOT EXISTS (
+            SELECT 1 FROM runs r WHERE r.work=w.id AND CASE WHEN json_valid(r.data) THEN
+                json_extract(r.data,'$.operationId')=? AND NOT COALESCE((${settledMergeHttpRunSql('r')}) AND (
+                    json_extract(r.data,'$.phase')='prepare' OR
+                    json_extract(r.data,'$.phase')='reconcile' AND json_type(r.data,'$.retainedIntegrationRead')='true' AND (
+                        r.phase='SETTLED' AND json_extract(r.data,'$.readPhase')='unavailable' OR
+                        r.phase='INTERRUPTED' AND json_extract(r.data,'$.readPhase')='interrupted')),0) END)`,
+        op.work, ownerSnapshot.source, op.grant_id, op.target, op.id);
+}
+
+type HandoffOriginal = { id: string; work: string; target: string; grant_id: string; phase: string; data: Record<string, any> };
+
+/** Use the same unsent and publication proof for discovery, admission and lifecycle holds. */
+export function canContinueHandoff(store: Store, op: HandoffOriginal, currentId: string, head: string | null): boolean {
+    const { work, target: mergeTarget, data } = op, previousId = data.branchOperationId;
+    if (data.kind !== 'github-merge' || !definitelyUnsentMerge(store, op) || op.phase === 'PREPARED' && !idleOwnerPreparation(store, op) ||
+        typeof previousId !== 'string' || typeof currentId !== 'string' || previousId === currentId ||
+        typeof head !== 'string' || typeof data.headCommit !== 'string' || data.headCommit === head)
         return false;
     const previous = store.one(`SELECT target,grant_id FROM effect_operations WHERE id=? AND work=? AND phase='CONFIRMED'
         AND CASE WHEN length(CAST(data AS BLOB))<=1048576 AND json_valid(data)
-            THEN json_extract(data,'$.kind')='github-existing-ref' ELSE 0 END`, previousId, work);
+            THEN json_extract(data,'$.kind')='github-existing-ref' AND json_extract(data,'$.integrationCommit')=? ELSE 0 END`,
+        previousId, work, data.headCommit);
     if (!previous)
         return false;
     const visited = new Set<string>();
@@ -125,9 +166,10 @@ export function continuesSourcePublication(store: Store, work: string, mergeTarg
         visited.add(id);
         const row = store.one(`SELECT CASE WHEN length(CAST(data AS BLOB))<=1048576 AND json_valid(data) THEN
             CASE WHEN json_extract(data,'$.kind')='github-existing-ref' AND json_extract(data,'$.sourceMergeTarget.id')=?
+                AND (id<>? OR json_extract(data,'$.integrationCommit')=?)
                 THEN json_extract(data,'$.previousOperationId') END END AS predecessor
             FROM effect_operations WHERE id=? AND work=? AND target=? AND grant_id=? AND phase='CONFIRMED'`,
-            mergeTarget, id, work, previous.target, previous.grant_id);
+            mergeTarget, currentId, head, id, work, previous.target, previous.grant_id);
         if (typeof row?.predecessor !== 'string' || !row.predecessor)
             return false;
         id = row.predecessor;
@@ -150,16 +192,11 @@ export function retainedHandoffSuccessor(store: Store, op: { id: string; work: s
 /** Retire only the exact read-only predecessor within a reviewed PR lineage. */
 export function precedesOwnerHandoff(store: Store, previous: any, current: any): boolean {
     if (previous.id === current.id || previous.work !== current.work || previous.target !== current.target ||
-        previous.grant_id !== current.grant_id || !['RESERVED', 'REFUSED'].includes(previous.phase))
+        previous.grant_id !== current.grant_id)
         return false;
     const old = JSON.parse(previous.data), next = JSON.parse(current.data);
-    if (old.kind !== 'github-merge' || next.kind !== old.kind || next.precedingHandoffId !== previous.id ||
-        old.headCommit === next.headCommit ||
-        old.dispatchRun != null || old.transportOutcome != null || old.mergedCommit != null || old.correspondence != null ||
-        store.one(`SELECT id FROM effect_receipts WHERE operation=? AND kind IN ('merge-send','merge-correspondence','merge-candidate-observation') LIMIT 1`,
-            previous.id))
-        return false;
-    return continuesSourcePublication(store, current.work, current.target, old.branchOperationId, next.branchOperationId);
+    return next.kind === old.kind && next.precedingHandoffId === previous.id &&
+        canContinueHandoff(store, { ...previous, data: old }, next.branchOperationId, next.headCommit);
 }
 
 /** Only a proved successor retires an unsent predecessor as a lifecycle hold. */
@@ -176,8 +213,6 @@ export function hasSettledOwnerHandoffSuccessor(store: Store,
             return !!readConfirmedOwnerHandoff(store, current.id, data);
         if (current.phase === 'RESERVED' && readPendingOwnerHandoff(store, current.id, data))
             return true;
-        if (!['RESERVED', 'REFUSED'].includes(current.phase))
-            return false;
         visited.add(current.id);
         previous = current;
     }

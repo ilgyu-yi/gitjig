@@ -16,7 +16,7 @@ async function fixture(t,{files=0,disk=false}={}){
  for(const [id,kind,capture]of[['base','base',base],['candidate','candidate',candidate],['foreign-candidate','candidate',candidate]])s.run('INSERT INTO change_versions VALUES(?,?,?,?,?,?,?)',id,id==='foreign-candidate'?'foreign':'W',kind,null,path.join(home,kind),capture.digest,JSON.stringify({manifest:capture.manifest}));
  for(const kind of ['execution','resolution'])s.run('INSERT INTO budgets VALUES(?,?,?,?,?)','W',kind,0,0,0);
  const evidence={workId:'W',epoch:3,generation:4,versions:{base:'base',candidate:'candidate',plan:'plan',verification:'verification',requirements:null,contracts:'contracts'},candidateDigest:candidate.digest,sourceChainDigest:'source-premise',selectionDigest:'selection',checkIds:[],reviewLaunchIds:[],dispositionDigest:'none',carryDigest:null,fingerprint:'controlled-original-standing'};let open=true,assertions=0;
- const core=new ChangeCore({store:s,options:{installationHome:home},assertOpen(){if(!open)throw Error('host closing');}});core.currentEvidence=async()=>structuredClone(evidence);core.assertCurrentEvidence=value=>{assert.deepEqual(value,evidence);assertions++;};
+ const core=new ChangeCore({store:s,options:{installationHome:home},assertOpen(){if(!open)throw Error('host closing');}});core.currentEvidence=async()=>structuredClone(evidence);core.assertCurrentEvidenceAt=value=>{assert.deepEqual(value,evidence);assertions++;};
  const ledger=()=>JSON.stringify(['works','runs','budgets','change_versions','change_state','effect_targets','effect_delegations','effect_operations','sources'].map(table=>[table,s.all(`SELECT * FROM ${table} ORDER BY rowid`)]));
  return{s,core,home,source,evidence,ledger,closeHost(){open=false;},get assertions(){return assertions;}};
 }
@@ -40,7 +40,7 @@ test('manifest integrity and effective digest are separate original-capture cond
 });
 
 test('existing evidence refusal/criteria drift and host close remain authoritative after await',async t=>{
- const f=await fixture(t),before=f.ledger(),failure=Error('Current criteria changed');f.core.assertCurrentEvidence=()=>{throw failure;};await assert.rejects(f.core.captureSourceSaveInput('W'),e=>e===failure);assert.equal(f.ledger(),before);
+ const f=await fixture(t),before=f.ledger(),failure=Error('Current criteria changed');f.core.assertCurrentEvidenceAt=()=>{throw failure;};await assert.rejects(f.core.captureSourceSaveInput('W'),e=>e===failure);assert.equal(f.ledger(),before);
  f.core.currentEvidence=async()=>{f.closeHost();return structuredClone(f.evidence);};await assert.rejects(f.core.captureSourceSaveInput('W'),/host closing/);assert.equal(f.ledger(),before);
 });
 
@@ -58,10 +58,26 @@ test('one copy guard reuses full proof only while database and criteria stay unc
  const rollback=Error('rollback');
  assert.throws(()=>f.s.tx(()=>{f.s.run("UPDATE sources SET raw='Changed intent' WHERE id='source'");assert.throws(()=>guard.assertCurrent(),/scope changed/);throw rollback;}),error=>error===rollback);
  guard.assertCurrent();assert.equal(proofs,5,'Rolled-back writes cannot restore a stale cached token');
- let held=false;f.core.assertCurrentEvidence=()=>{if(held)throw Error('New pending source hold');};
+ let held=false;f.core.assertCurrentEvidenceAt=()=>{if(held)throw Error('New pending source hold');};
  held=true;f.s.run("INSERT INTO observations VALUES('changed','run','{}')");assert.throws(()=>guard.assertCurrent(),/New pending source hold/);
  held=false;guard.assertCurrent();assert.equal(proofs,7);
  const other=f.core.sourceSaveInputGuard(snapshot);assert.equal(proofs,8,'A different copy has no inherited cached clearance');other.assertCurrent();assert.equal(proofs,8);
+});
+
+test('a successful copy check inside a rolled-back transaction cannot clear the committed source',async t=>{
+ const f=await fixture(t),snapshot=await f.core.captureSourceSaveInput('W'),guard=f.core.sourceSaveInputGuard(snapshot);
+ f.s.run("UPDATE sources SET raw='Committed change' WHERE id='source'");
+ const rollback=Error('rollback');
+ let checked;
+ assert.throws(()=>f.s.tx(()=>{
+  f.s.run("UPDATE sources SET raw='Original request' WHERE id='source'");
+  guard.assertCurrent();
+  checked=f.s.one('SELECT total_changes() n').n;
+  throw rollback;
+ }),error=>error===rollback);
+ assert.equal(f.s.one('SELECT total_changes() n').n,checked);
+ assert.equal(f.s.one("SELECT raw FROM sources WHERE id='source'").raw,'Committed change');
+ assert.throws(()=>guard.assertCurrent(),/scope changed/);
 });
 
 test('external SQLite writes invalidate a copy proof even when own total_changes is unchanged',async t=>{
@@ -77,9 +93,9 @@ test('external SQLite writes invalidate a copy proof even when own total_changes
 for(const external of [false,true])test('copy guard refuses mutation during cached evidence validation · '+(external?'external':'local'),async t=>{
  const f=await fixture(t,{disk:external}),other=external?new Store(path.join(f.home,'guard.sqlite')):f.s;
  try{
-  const snapshot=await f.core.captureSourceSaveInput('W'),guard=f.core.sourceSaveInputGuard(snapshot),semantic=f.core.assertCurrentEvidence.bind(f.core);
+  const snapshot=await f.core.captureSourceSaveInput('W'),guard=f.core.sourceSaveInputGuard(snapshot),semantic=f.core.assertCurrentEvidenceAt.bind(f.core);
   let changed=false;
-  f.core.assertCurrentEvidence=value=>{semantic(value);if(!changed){changed=true;other.run("UPDATE sources SET raw='Changed during evidence validation' WHERE id='source'");}};
+  f.core.assertCurrentEvidenceAt=value=>{semantic(value);if(!changed){changed=true;other.run("UPDATE sources SET raw='Changed during evidence validation' WHERE id='source'");}};
   const before=f.s.one('SELECT total_changes() AS n').n;
   assert.throws(()=>guard.assertCurrent(),/Source-save evidence changed during validation/);
   assert.equal(changed,true);
@@ -92,17 +108,17 @@ test('copy refuses the next output chunk when external selection changes during 
  const f=await fixture(t,{disk:true}),other=new Store(path.join(f.home,'guard.sqlite'));
  t.after(()=>other.close());
  const destination=path.join(path.dirname(f.home),'exported'),receipts=[];
- const prepared=await prepareReviewedFolderCopy({capture:()=>f.core.captureSourceSaveInput('W'),guardInput:input=>f.core.sourceSaveInputGuard(input),guard(){},assertDestination(){},retain:receipt=>{
+ const prepared=await prepareReviewedFolderCopy({capture:()=>f.core.captureSourceSaveInput('W'),guardInput:input=>f.core.sourceSaveInputGuard(input),guard(){},async prepareDestination(){return {assertCurrent(){},revalidate(){}};},retain:receipt=>{
   receipts.push(receipt);f.s.run('UPDATE works SET data=? WHERE id=?',JSON.stringify({copyReceipt:receipt.id,state:receipt.state}),'W');
  }},destination,new AbortController().signal);
  let armed=false,changed=false,writes=0;
- const open=fs.open,semantic=f.core.assertCurrentEvidence.bind(f.core);
- f.core.assertCurrentEvidence=value=>{semantic(value);if(armed&&!changed){changed=true;other.run("UPDATE sources SET raw='Changed during evidence validation' WHERE id='source'");}};
+ const open=fs.open,semantic=f.core.assertCurrentEvidenceAt.bind(f.core);
+ f.core.assertCurrentEvidenceAt=value=>{semantic(value);if(armed&&!changed){changed=true;other.run("UPDATE sources SET raw='Changed during evidence validation' WHERE id='source'");}};
  t.mock.method(fs,'open',async(name,...args)=>{
   const handle=await open(name,...args),source=String(name).startsWith(path.join(f.home,'candidate')+path.sep),output=String(name).startsWith(destination+path.sep);
   return new Proxy(handle,{get(target,key){
    if(source&&key==='read')return async(...input)=>{const result=await target.read(...input);if(result.bytesRead)armed=true;return result;};
-   if(output&&key==='writeFile')return async(...input)=>{writes++;return target.writeFile(...input);};
+   if(output&&['write','writeFile'].includes(key))return async(...input)=>{writes++;return target[key](...input);};
    const value=Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;
   }});
  });
@@ -120,8 +136,8 @@ for(const mutation of ['append','replace','delete'])test('copy guard rechecks or
  const launch=f.s.one('SELECT * FROM role_launches WHERE id=?','producer');
  f.s.run('UPDATE role_launches SET data=? WHERE id=?',JSON.stringify({nativeRoleIntent:{},materialAccounting:{version:f.core.materialAccountingVersion(launch),...f.core.materialAccountingSnapshot(launch)}}),'producer');
  // Retain the actual native-history accounting boundary; only unrelated quality standing is controlled.
- const semantic=f.core.assertCurrentEvidence.bind(f.core);
- f.core.assertCurrentEvidence=value=>{f.core.assertMaterialAccountingCurrent('W');semantic(value);};
+ const semantic=f.core.assertCurrentEvidenceAt.bind(f.core);
+ f.core.assertCurrentEvidenceAt=value=>{f.core.assertMaterialAccountingCurrent('W');semantic(value);};
  const snapshot=await f.core.captureSourceSaveInput('W'),guard=f.core.sourceSaveInputGuard(snapshot),changes=f.s.one('SELECT total_changes() AS n').n;
  guard.assertCurrent();
  if(mutation==='append')await fs.appendFile(history,'Changed material\n');
@@ -135,7 +151,7 @@ test('actual copy with hundreds of files does not reparse full source manifests 
  const f=await fixture(t,{files:300});let proofs=0;
  const original=f.core.assertSourceSaveInput.bind(f.core);f.core.assertSourceSaveInput=value=>{proofs++;return original(value);};
  const destination=path.join(path.dirname(f.home),'exported'),receipts=[];
- const prepared=await prepareReviewedFolderCopy({capture:()=>f.core.captureSourceSaveInput('W'),guardInput:input=>f.core.sourceSaveInputGuard(input),guard(){},assertDestination(){},retain:receipt=>{
+ const prepared=await prepareReviewedFolderCopy({capture:()=>f.core.captureSourceSaveInput('W'),guardInput:input=>f.core.sourceSaveInputGuard(input),guard(){},async prepareDestination(){return {assertCurrent(){},revalidate(){}};},retain:receipt=>{
   receipts.push(receipt);f.s.run('UPDATE works SET data=? WHERE id=?',JSON.stringify({copyReceipt:receipt.id,state:receipt.state}),'W');
  }},destination,new AbortController().signal);
  const complete=await prepared.copy(new AbortController().signal,()=>{});

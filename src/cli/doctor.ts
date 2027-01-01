@@ -55,9 +55,9 @@ export async function diagnose(context?: string): Promise<{
             agentExecution: 'Requires a restricted scope and applicable endpoint prerequisites; diagnosis grants no execution',
             nextAction: !nodeCompatible ? `Use Node ${expectedNode}, then rerun this prerequisite diagnosis.`
                 : !sqliteAvailable || !piSdkFactoryAvailable ? 'Restore compatible Node/package dependencies and rerun this prerequisite diagnosis.'
-                    : !context ? 'Application prerequisites are ready. For project execution, select an explicit Docker context and runtime image.'
-                        : engineVersion === undefined ? 'Select a Docker-compatible engine and supply its explicit context.'
-                            : 'Use an explicit project and runtime profile; this diagnosis does not certify workflow eligibility.',
+                    : !context ? 'Application prerequisites are ready. Configure project execution with /setup runtime or check saved settings with gitjig setup check-runtime.'
+                        : engineVersion === undefined ? 'Check the Docker client on PATH and the selected engine context. Use gitjig setup check-runtime for the saved route.'
+                            : 'Use gitjig setup check-runtime to check the saved client, context and image. This probe does not certify workflow eligibility.',
         }
     };
 }

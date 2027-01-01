@@ -1,6 +1,242 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs/promises';import path from 'node:path';import os from 'node:os';
-import {openController} from '../../dist/controller/index.js';import {configureOwnedRepositoryConfigurationFixture} from '../../.qualification/controller-testing.js';import {configurationServer,configurationTarget} from './configuration-fixture.mjs';
-import {nativeConfigurationFixture} from '../platform/repository-configuration-fixture.mjs';
+import {openController} from '../../dist/controller/index.js';import {configureOwnedRepositoryConfigurationFixture} from '../../.qualification/controller-testing.js';import {configurationServer,configurationTarget,configurationProfile} from './configuration-fixture.mjs';
+import {cancelAtResponseEnd,nativeConfigurationFixture} from '../platform/repository-configuration-fixture.mjs';
+import { repositoryAuditText, repositoryPlanText } from '../../dist/ui/repository-presentation.js';
+
+function reviewSummary(preview, locale = 'en') {
+    return repositoryPlanText(preview, true, locale).split('Original observation · details')[0];
+}
+
+async function fieldAudit(t) {
+    const fixture = await configurationServer();
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'gitjig-field-audit-')));
+    const c = await openController({ installationHome: path.join(root, 'home') }, { managementOnly: true });
+    t.after(async () => { await c.close(); await fixture.close(); await fs.rm(root, { recursive: true, force: true }); });
+    const { targetId } = c.registerRepositoryConfigurationTarget({ target: configurationTarget });
+    configureOwnedRepositoryConfigurationFixture(c, { origin: fixture.origin, token: 'fixture-original' });
+    return { c, targetId, fixture, writes: () => fixture.requests.filter(r => r.method !== 'GET').length };
+}
+
+for (const withRuleset of [false, true]) test('GitHub audit explains drift in a selected merge field that already matched · ' +
+    (withRuleset ? 'two steps' : 'one step'), async t => {
+    const { c, targetId, fixture, writes } = await fieldAudit(t);
+    const { version, ruleset } = configurationProfile();
+    const profile = { version, mergeMethods: { merge: true, rebase: true }, ...(withRuleset ? { ruleset } : {}) };
+    const preview = await c.previewRepositoryConfiguration({ targetId, profile });
+    const summary = reviewSummary(preview);
+    assert.match(summary, /allow_rebase_merge: false → true\nUnchanged values included in this step\nallow_merge_commit: true/);
+    assert.equal(summary.match(/allow_rebase_merge:/g)?.length, 1);
+    assert.doesNotMatch(summary, /allow_squash_merge/);
+    assert.match(reviewSummary(preview, 'ko'), /이 단계에서 함께 전송하는 기존 값\nallow_merge_commit: true/);
+    assert.equal(writes(), 0);
+    const op = { planId: preview.planId }, applied = await c.applyRepositoryConfiguration(op);
+    assert.equal(applied.phase, 'CONFIRMED');
+    assert.deepEqual(applied.steps.at(-1).observations.map(row => row.path), ['allow_rebase_merge']);
+    const before = writes();
+    assert.equal(before, withRuleset ? 2 : 1);
+    assert.equal((await c.auditRepositoryConfiguration(op)).complete, true);
+    fixture.repo.allow_merge_commit = false;
+    const audit = await c.auditRepositoryConfiguration(op);
+    assert.equal(audit.complete, false);
+    const fields = audit.steps.at(-1).result.fieldObservations;
+    assert.deepEqual(fields.filter(row => row.path === 'allow_merge_commit'),
+        [{ path: 'allow_merge_commit', state: 'conflicting', actual: false }]);
+    assert.equal(fields.find(row => row.path === 'allow_rebase_merge').state, 'matching');
+    assert.ok(!fields.some(row => row.path === 'allow_squash_merge'));
+    assert.match(repositoryAuditText(audit), /allow_merge_commit: "conflicting" · current actual false/);
+    assert.deepEqual(audit.view.steps, applied.steps);
+    assert.equal(writes(), before);
+});
+
+test('GitHub audit identifies untouched ruleset fields on drift and unavailable readback', async t => {
+    const { c, targetId, fixture, writes } = await fieldAudit(t);
+    const { version, ruleset } = configurationProfile();
+    const original = await c.previewRepositoryConfiguration({ targetId, profile: { version, ruleset } });
+    assert.equal((await c.applyRepositoryConfiguration({ planId: original.planId })).phase, 'CONFIRMED');
+    const rule = [...fixture.rules.values()].find(row => row.id !== 99);
+    const preview = await c.previewRepositoryConfiguration({
+        targetId, ownedCreationOperationId: original.planId,
+        profile: { version, ruleset: { ...ruleset, name: rule.name, nonFastForward: false } },
+    });
+    const { planId } = preview, summary = reviewSummary(preview);
+    assert.match(summary, /Unchanged values included in this step\n[\s\S]*ruleset\.enforcement: "active"/);
+    assert.match(summary, /ruleset\.bypass_actors: \[\]/);
+    assert.equal(summary.match(/ruleset\.rules:/g)?.length, 1);
+    assert.equal(writes(), 1);
+    const applied = await c.applyRepositoryConfiguration({ planId });
+    assert.equal(applied.phase, 'CONFIRMED');
+    assert.deepEqual(applied.steps[0].observations.map(row => row.path), ['ruleset.rules']);
+    const before = writes();
+    rule.enforcement = 'disabled';
+    for (const [state, actual] of [['conflicting', 'disabled'], ['unknown', null]]) {
+        if (state === 'unknown') fixture.failNextDetail();
+        const audit = await c.auditRepositoryConfiguration({ planId });
+        assert.equal(audit.complete, false);
+        const fields = audit.steps[0].result.fieldObservations;
+        assert.deepEqual(fields.filter(row => row.path === 'ruleset.enforcement'), [{ path: 'ruleset.enforcement', state, actual }]);
+        assert.deepEqual(audit.view.steps, applied.steps);
+        assert.equal(writes(), before);
+    }
+});
+
+
+for (const drift of ['before first write', 'after confirmed creation'])
+test('GitHub two-step preflight stops on selected drift ' + drift, async t => {
+    let changed = false;
+    const fixture = await configurationServer({actor() {
+        if (drift === 'after confirmed creation') {
+            const rule = [...fixture.rules.values()].find(rule => rule.id !== 99);
+            if (rule) { changed = true; rule.enforcement = 'disabled'; }
+        }
+        return {id: 7, type: 'User', login: 'owner'};
+    }});
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'gitjig-ordered-plan-')));
+    const c = await openController({installationHome: path.join(root, 'home')}, {managementOnly: true});
+    t.after(async () => { await c.close(); await fixture.close(); await fs.rm(root, {recursive: true, force: true}); });
+    const {targetId} = c.registerRepositoryConfigurationTarget({target: configurationTarget});
+    configureOwnedRepositoryConfigurationFixture(c, {origin: fixture.origin, token: 'fixture-original'});
+    const preview = await c.previewRepositoryConfiguration({targetId, profile: configurationProfile()});
+    assert.equal(preview.steps.length, 2);
+    if (drift === 'before first write') fixture.repo.allow_rebase_merge = true;
+    const held = await c.applyRepositoryConfiguration({planId: preview.planId});
+    const partial = drift === 'after confirmed creation';
+    assert.equal(changed, partial);
+    assert.deepEqual(fixture.requests.filter(r => r.method !== 'GET').map(r => r.method), partial ? ['POST'] : []);
+    assert.deepEqual(held.steps.map(step => step.state), [partial ? 'CONFIRMED' : 'PENDING', 'PENDING']);
+    assert.notEqual(held.phase, 'CONFIRMED');
+});
+
+for (const unchanged of ['merge methods', 'owned ruleset']) for (const stage of ['preflight', 'audit'])
+test('GitHub ' + stage + ' includes selected ' + unchanged + ' that needed no write', async t => {
+    const fixture = await configurationServer();
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'gitjig-mixed-profile-')));
+    const c = await openController({installationHome: path.join(root, 'home')}, {managementOnly: true});
+    t.after(async () => { await c.close(); await fixture.close(); await fs.rm(root, {recursive: true, force: true}); });
+    const {targetId} = c.registerRepositoryConfigurationTarget({target: configurationTarget});
+    configureOwnedRepositoryConfigurationFixture(c, {origin: fixture.origin, token: 'fixture-original'});
+    const profile = configurationProfile();
+    const writes = () => fixture.requests.filter(r => r.method !== 'GET').length;
+    let preview, drift;
+    if (unchanged === 'merge methods') {
+        profile.mergeMethods.rebase = false;
+        preview = await c.previewRepositoryConfiguration({targetId, profile});
+        drift = () => { fixture.repo.allow_rebase_merge = true; };
+    } else {
+        const create = await c.previewRepositoryConfiguration({targetId, profile: {version: profile.version, ruleset: profile.ruleset}});
+        assert.equal((await c.applyRepositoryConfiguration({planId: create.planId})).phase, 'CONFIRMED');
+        const owned = [...fixture.rules.values()].find(rule => rule.id !== 99);
+        profile.ruleset.name = owned.name;
+        preview = await c.previewRepositoryConfiguration({targetId, profile, ownedCreationOperationId: create.planId});
+        drift = () => { owned.enforcement = 'disabled'; };
+    }
+    const op = {planId: preview.planId}, before = writes();
+    assert.equal(preview.plan.steps.length, 1);
+    const match = unchanged === 'merge methods' ? 'allow_rebase_merge: false' : 'profile.ruleset.enforcement: "active"';
+    for (const [locale, label] of [['en', 'Selected settings that already matched at preview'], ['ko', '미리보기 당시 이미 일치한 선택 설정']]) {
+        assert.ok(reviewSummary(preview, locale).split(label)[1]?.includes(match));
+    }
+    if (stage === 'preflight') {
+        drift();
+        const refused = await c.applyRepositoryConfiguration(op);
+        assert.equal(writes(), before);
+        assert.equal(refused.phase, 'REFUSED');
+        return;
+    }
+    const applied = await c.applyRepositoryConfiguration(op);
+    assert.equal(applied.phase, 'CONFIRMED');
+    assert.equal((await c.auditRepositoryConfiguration(op)).complete, true);
+    drift();
+    const audit = await c.auditRepositoryConfiguration(op);
+    assert.equal(audit.complete, false);
+    assert.ok(audit.steps.some(row => row.result.fieldObservations.some(f => f.state === 'conflicting')));
+    assert.deepEqual(audit.view.steps, applied.steps);
+    assert.equal(writes(), before + 1);
+});
+
+for(const action of ['preview','apply'])
+test('GitHub no-op '+action+' cannot accept a final GET after its deadline',{timeout:5000},async t=>{
+ const fixture=await configurationServer();
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-config-noop-end-')));
+ const c=await openController({installationHome:path.join(root,'home')});
+ t.after(async()=>{await c.close();await fixture.close();await fs.rm(root,{recursive:true,force:true});});
+ const {targetId}=c.registerRepositoryConfigurationTarget({target:configurationTarget});
+ configureOwnedRepositoryConfigurationFixture(c,{origin:fixture.origin,token:'fixture-original'});
+ const preview=()=>c.previewRepositoryConfiguration({targetId,profile:{version:'no-op',mergeMethods:{merge:true}}});
+ const plan=action==='apply'?await preview():null;
+ const deadline=new AbortController(),timeout=AbortSignal.timeout.bind(AbortSignal);
+ let first;
+ t.mock.method(AbortSignal,'timeout',ms=>{
+  if(first!==undefined)return timeout(ms);
+  first=ms;
+  return deadline.signal;
+ });
+ cancelAtResponseEnd(t,deadline,request=>request.method==='GET'&&request.path==='/repos/owner/repo');
+ const result=plan?await c.applyRepositoryConfiguration({planId:plan.planId}):await preview();
+ assert.ok(deadline.signal.aborted);
+ assert.equal(first,Number(process.env.GITJIG_HOSTED_OPERATION_MS??3600000));
+ assert.equal(result.phase,'REFUSED');
+ assert.doesNotMatch(JSON.stringify(result),/private owner reason/);
+ assert.match(result.blocked.join(),/deadline exceeded/);
+ assert.equal(c.inspectWork(result.workId).state,'ACTIVE');
+ assert.equal(c.inspectWork(result.workId).allowance.reserved,0);
+ assert.equal(result.receiptIds.length,plan?.receiptIds.length??0);
+ assert.ok(fixture.requests.every(r=>r.method==='GET'));
+});
+
+for(const provider of ['gitea','gitlab'])for(const action of ['apply','audit'])
+test(provider+' configuration '+action+' shares the original deadline across separately charged steps',{timeout:10000},async t=>{
+ const deadline=new AbortController(),entered=new Set();
+ let armed=false;
+ const fixture=await nativeConfigurationFixture(provider,{intercept({req}){
+  if(!armed)return;
+  const run=c.store.one("SELECT id FROM runs WHERE phase='RUNNING'");
+  if(run&&req.method==='GET')entered.add(run.id);
+  if(entered.size===2)deadline.abort(new DOMException('private clock detail','TimeoutError'));
+ }});
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-config-clock-')));
+ const c=await openController({installationHome:path.join(root,'home')});
+ t.after(async()=>{await c.close();await fixture.close();await fs.rm(root,{recursive:true,force:true});});
+ const {targetId}=c.registerRepositoryConfigurationTarget({target:fixture.target});
+ configureOwnedRepositoryConfigurationFixture(c,{origin:fixture.origin,token:'fixture-native-token'});
+ const {planId,workId,steps}=await c.previewRepositoryConfiguration({targetId,profile:fixture.profile});
+ assert.equal(steps.length,2);
+ const apply=()=>c.applyRepositoryConfiguration({planId});
+ const audit=()=>c.auditRepositoryConfiguration({planId});
+ const writes=()=>fixture.requests.filter(r=>r.method!=='GET').map(r=>r.path);
+ if(action==='audit')assert.equal((await apply()).phase,'CONFIRMED');
+ const before=c.inspectWork(workId).allowance;
+ const timeout=AbortSignal.timeout.bind(AbortSignal);
+ let first;
+ const hook=t.mock.method(AbortSignal,'timeout',ms=>{
+  if(first!==undefined)return timeout(ms);
+  first=ms;
+  return deadline.signal;
+ });
+ armed=true;
+ const result=await (action==='apply'?apply():audit());
+ armed=false;
+ hook.mock.restore();
+ assert.equal(first,Number(process.env.GITJIG_HOSTED_OPERATION_MS??3600000));
+ assert.equal(entered.size,2);
+ assert.deepEqual({...c.inspectWork(workId).allowance},{...before,consumed:before.consumed+2,reserved:0});
+ assert.doesNotMatch(JSON.stringify(result),/private clock detail/);
+ if(action==='apply'){
+  assert.equal(result.phase,'PARTIAL');
+  assert.deepEqual(result.steps.map(s=>s.state),['CONFIRMED','PENDING']);
+  assert.equal(result.nextAction,'applyRepositoryConfiguration');
+  assert.equal(writes().length,1);
+  assert.match(result.blocked.join(),/deadline exceeded/);
+  assert.equal((await apply()).phase,'CONFIRMED');
+ }else{
+  assert.equal(result.complete,false);
+  assert.equal(result.view.phase,'CONFIRMED');
+  assert.deepEqual(result.steps.map(s=>s.journalId),[steps[0].journalId]);
+  assert.match(result.unknowns.join(),/deadline exceeded/);
+  assert.ok((await audit()).complete);
+ }
+ assert.equal(writes().length,2);
+ assert.equal(new Set(writes()).size,2);
+});
 
 test('stopping the second audit read preserves only the completed observation', {timeout:5000}, async t=>{
  let hold=false, enter, close;

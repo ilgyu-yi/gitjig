@@ -1,6 +1,9 @@
-import { maximumReadBytes, maximumTimerMs, operationalDefaults, wholeNumber } from '../app/operational-limits.js';
+import {
+    defaultServiceRequestTimeoutMs, defaultTransferTimeoutMs, maximumReadBytes, maximumTimerMs, operationalDefaults, wholeNumber
+} from '../app/operational-limits.js';
 import { ScopeStorageMonitor, type WorkspaceLimits } from './scope-storage.js';
 import { spawn } from 'node:child_process';
+import { isUtf8 } from 'node:buffer';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -9,7 +12,7 @@ import { captureProjectExecutionContext, type ProjectExecutionContext } from './
 import { dockerEnvironment } from './docker-environment.js';
 import { classifyCreateRejection, MissingDockerContextError, validCreateRejectionEvidence, type CreateRejectionEvidence } from './create-rejection.js';
 import {
-    runtimeDefaults, maximumRuntimeOutputBytes, finiteRuntimeNumber as finite, resolveRuntimeProfile, trustedDockerBinary,
+    runtimeDefaults, bashCommandTimeoutMs, maximumRuntimeOutputBytes, finiteRuntimeNumber as finite, resolveRuntimeProfile, trustedDockerBinary,
     trustedDockerConfiguration, type RuntimeProfile
 } from './runtime-profile.js';
 import { sha256, jsonSha256 } from '../shared/digest.js';
@@ -28,6 +31,8 @@ interface ScopeConfig extends RuntimeProfile {
 interface ExecutionResult {
     stdout: string;
     stderr: string;
+    invalidStdoutSha256?: string;
+    invalidStderrSha256?: string;
     exitCode: number;
     termination?: 'timeout' | 'aborted' | 'output-limit';
 }
@@ -38,6 +43,7 @@ interface CleanupResult {
 }
 interface RunOptions {
     timeoutMs?: number;
+    keepCreateReply?: boolean;
     signal?: AbortSignal;
     stdin?: Buffer;
     onData?: (data: Buffer) => void;
@@ -146,6 +152,8 @@ async function routeIdentity(binary: string, directory: string): Promise<string[
     }));
 }
 /** Optional original-daemon proof; lack of info permission does not disable normal owned execution. */
+// Optional absence proof. A settled timeout leaves the proof unavailable and
+// does not consume the allowance for actual scope creation or startup.
 async function observeDaemon(binary: string, directory: string | undefined, context: string, signal?: AbortSignal): Promise<DaemonObservation> {
     if (!directory)
         return { state: 'unavailable', reason: 'Explicit Docker configuration required for absence proof' };
@@ -251,8 +259,9 @@ class NativeExecutableNotStartedError extends Error {
         } as const;
     }
 }
+const cleanupRequestMs = 15_000;
 async function processRun(binary: string, args: string[], options: RunOptions = {}): Promise<ExecutionResult> {
-    const timeout = finite(options.timeoutMs ?? 15000, 1, maximumTimerMs, 'timeout');
+    const timeout = finite(options.timeoutMs ?? cleanupRequestMs, 1, maximumTimerMs, 'timeout');
     const limit = finite(options.limit ?? runtimeDefaults.maxOutputBytes, 1024, maximumRuntimeOutputBytes, 'output limit');
     if (process.platform === 'win32')
         throw Error('Native Windows process-group ownership unavailable');
@@ -294,7 +303,11 @@ async function processRun(binary: string, args: string[], options: RunOptions = 
                         signalFailure ??= error as Error;
                 }
         };
-        const detach = () => { clearTimeout(timer); clearTimeout(cleanup); clearInterval(poll); options.signal?.removeEventListener('abort', abort); };
+        let pendingReply: ReturnType<typeof setTimeout> | undefined;
+        const detach = () => {
+            clearTimeout(timer); clearTimeout(pendingReply); clearTimeout(cleanup); clearInterval(poll);
+            options.signal?.removeEventListener('abort', abort);
+        };
         const finish = () => {
             if (finished || !closed || !gone())
                 return;
@@ -310,8 +323,14 @@ async function processRun(binary: string, args: string[], options: RunOptions = 
                 reject(noStart ? new NativeExecutableNotStartedError(startFailure!, binary, args) : failure);
                 return;
             }
+            // Decode only complete streams. Replacement text is suitable for display
+            // but cannot establish report validity or byte-for-byte recurrence.
+            const stdout = Buffer.concat(out), stderr = Buffer.concat(err);
             const result: ExecutionResult = {
-                stdout: Buffer.concat(out).toString(), stderr: Buffer.concat(err).toString(), exitCode: termination === 'timeout'
+                stdout: stdout.toString(), stderr: stderr.toString(),
+                ...(!isUtf8(stdout) ? { invalidStdoutSha256: sha256(stdout) } : {}),
+                ...(!isUtf8(stderr) ? { invalidStderrSha256: sha256(stderr) } : {}),
+                exitCode: termination === 'timeout'
                     ? 124
                     : termination === 'aborted' ? 130 : termination ? 125 : exitCode ?? 125
             };
@@ -351,7 +370,15 @@ async function processRun(binary: string, args: string[], options: RunOptions = 
             }
             finish();
         };
-        const timer = setTimeout(() => stop('timeout'), timeout), abort = () => stop('aborted');
+        const timer = setTimeout(() => stop('timeout'), timeout);
+        const abort = () => {
+            // A dispatched create can still return the only ID we can safely remove.
+            // Give it one cleanup interval, without extending the original deadline.
+            if (options.keepCreateReply)
+                pendingReply ??= setTimeout(() => stop('aborted'), cleanupRequestMs);
+            else
+                stop('aborted');
+        };
         const collect = (list: Buffer[], b: Buffer) => {
             const take = Math.max(0, Math.min(b.length, limit - total));
             total += b.length;
@@ -454,7 +481,8 @@ export class ContainerScope {
         });
     }
     private async inspect(signal?: AbortSignal) {
-        const result = await this.docker(['inspect', this.containerId], signal ? { signal } : {});
+        // Foreground calls always carry at least the storage signal. Cleanup owns its own clock.
+        const result = await this.docker(['inspect', this.containerId], signal ? { signal, timeoutMs: defaultServiceRequestTimeoutMs } : {});
         if (result.termination === 'aborted')
             signal?.throwIfAborted();
         if (result.exitCode !== 0)
@@ -567,8 +595,7 @@ export class ContainerScope {
             signal?: AbortSignal;
             onData: (data: Buffer) => void;
         } = { cwd, onData: options.onData };
-        if (options.timeout !== undefined)
-            opts.timeoutMs = finite(options.timeout * 1000, 1, maximumTimerMs, 'bash timeout (seconds)');
+        opts.timeoutMs = bashCommandTimeoutMs(options.timeout, this.config.defaultTimeoutMs ?? runtimeDefaults.defaultTimeoutMs);
         if (options.signal)
             opts.signal = options.signal;
         return { exitCode: (await this.execute(command, opts)).exitCode };
@@ -583,7 +610,7 @@ export class ContainerScope {
         signal?.throwIfAborted();
         if (this.closed)
             throw new Error('scope is not reusable');
-        const opts: RunOptions = { stdin: Buffer.from(JSON.stringify(request)), limit, timeoutMs: 30000 };
+        const opts: RunOptions = { stdin: Buffer.from(JSON.stringify(request)), limit, timeoutMs: defaultTransferTimeoutMs };
         if (signal)
             opts.signal = signal;
         const r = await this.docker(['exec', '-i', this.containerId, '/usr/local/bin/node', '/opt/gitjig/io-helper.mjs'], opts);
@@ -841,7 +868,8 @@ export async function createScope(config: ScopeConfig, onCreationJournalAttempt?
             '--pids-limit', String(pids), '--memory', `${memory}m`, '--memory-swap', `${memory}m`, '--cpus', String(cpus), '--user', `${uid}:${gid}`,
             '--tmpfs', `/scratch:rw,nosuid,nodev,size=${scratch}m,mode=1777`, '--tmpfs', `/tmp:rw,nosuid,nodev,size=${scratch}m,mode=1777`,
             ...mounts, '--workdir', '/work', '--entrypoint', '/usr/local/bin/node', config.image, '-e',
-            "process.on('SIGTERM',()=>process.exit(0));setInterval(()=>{},1000)"]);
+            "process.on('SIGTERM',()=>process.exit(0));setInterval(()=>{},1000)"],
+            { timeoutMs: defaultTransferTimeoutMs, keepCreateReply: true, ...(config.signal ? { signal: config.signal } : {}) });
     }
     catch (error) {
         if (error instanceof NativeExecutableNotStartedError) {
@@ -902,7 +930,7 @@ export async function createScope(config: ScopeConfig, onCreationJournalAttempt?
             throw new Error('scope creation aborted before start');
         // Creation retains its bounded original reply to preserve the full ID.
         // Start already owns that ID; cancel its client without canceling cleanup.
-        const started = await docker(['start', id], config.signal ? { signal: config.signal } : {});
+        const started = await docker(['start', id], { timeoutMs: defaultTransferTimeoutMs, ...(config.signal ? { signal: config.signal } : {}) });
         if (config.signal?.aborted)
             throw new Error('scope creation aborted after start');
         if (started.exitCode !== 0)

@@ -1,38 +1,59 @@
+import { isGitAdministrationComponent } from '../effects/publication-path.js';
 import type { RegisterLocalTarget } from './effect-types.js';
 import { jsonByteLength } from '../shared/values.js';
 
-export function isReceiverLiteralPath(value: unknown): value is string {
-    return typeof value === 'string' && value.length > 0 && value.length <= 4096 &&
-        !/[\x00-\x1f\x7f\\]/u.test(value) &&
-        value.split('/').every(part => part && part !== '.' && part !== '..' && part.toLowerCase() !== '.git');
+export function isReceiverLiteral(value: unknown): value is string {
+    return typeof value === 'string' && value.length > 0 && value.length <= 4096 && !/[\x00-\x1f\x7f]/u.test(value);
 }
 
-function validInventory(paths: unknown): paths is readonly string[] {
+type InventoryUse = 'registration' | 'retained';
+
+export function isReceiverLiteralPath(value: unknown, use: InventoryUse): value is string {
+    return isReceiverLiteral(value) && !value.includes('\\') &&
+        value.split('/').every(part => part && part !== '.' && part !== '..' &&
+            // Older registrations excluded only the literal .git component. Inspection must still show their original scope.
+            (use === 'retained' ? part.toLowerCase() !== '.git' : !isGitAdministrationComponent(part)));
+}
+
+export function hasOnlyRepositoryFields(value: unknown): value is Record<string, unknown> {
+    return !!value && typeof value === 'object' && !Array.isArray(value) &&
+        Object.keys(value).every(key => ['owner', 'repository', 'repositoryId', 'repositoryNodeId', 'visibility'].includes(key));
+}
+
+function inventory(paths: unknown, use: InventoryUse) {
     if (!Array.isArray(paths) || !paths.length || paths.length > 100000)
-        return false;
+        return;
     const unique = new Set<string>();
     for (const path of paths) {
-        if (!isReceiverLiteralPath(path) || unique.has(path))
-            return false;
+        if (!isReceiverLiteralPath(path, use) || unique.has(path))
+            return;
         unique.add(path);
     }
-    return true;
+    return unique;
+}
+
+export function receiverInventoryIssue(
+    request: Pick<RegisterLocalTarget, 'publicationInventory' | 'authorizedDeltaPaths'>, use: InventoryUse
+) {
+    const published = inventory(request.publicationInventory, use);
+    if (!published)
+        return 'publication';
+    const authorized = inventory(request.authorizedDeltaPaths, use);
+    if (!authorized)
+        return 'delta';
+    for (const path of authorized)
+        if (!published.has(path))
+            return 'scope';
 }
 
 function fieldIssue(request: RegisterLocalTarget) {
-    if (typeof request.path !== 'string' || !request.path)
+    if (!isReceiverLiteral(request.path))
         return 'receiverPath';
-    if (typeof request.ref !== 'string' || !request.ref.startsWith('refs/heads/') || request.ref === 'refs/heads/' || request.ref.includes('\0'))
+    if (!isReceiverLiteral(request.ref) || !request.ref.startsWith('refs/heads/') || request.ref === 'refs/heads/')
         return 'ref';
     if (typeof request.basisCommit !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(request.basisCommit))
         return 'basis';
-    if (!validInventory(request.publicationInventory))
-        return 'publication';
-    if (!validInventory(request.authorizedDeltaPaths))
-        return 'delta';
-    const published = new Set(request.publicationInventory);
-    if (request.authorizedDeltaPaths.some(path => !published.has(path)))
-        return 'scope';
+    return receiverInventoryIssue(request, 'registration');
 }
 
 type InputIssue = 'size' | NonNullable<ReturnType<typeof fieldIssue>>;
@@ -47,7 +68,7 @@ export function captureLocalReceiverInput(request: RegisterLocalTarget): { issue
 }
 
 export const receiverInputMessage = {
-    size: 'Integration target input exceeds the 128KiB registry limit',
+    size: 'Integration target input exceeds the 128 KiB registry limit',
     receiverPath: 'Enter the path of the existing bare receiver',
     ref: 'Enter the full existing branch ref, for example refs/heads/main',
     basis: 'Enter the full pinned basis commit as a 40- or 64-character lowercase Git object ID',

@@ -1,3 +1,4 @@
+import {localGitEnvironment} from '../helpers/local-git.mjs';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -7,19 +8,25 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {DatabaseSync} from 'node:sqlite';
 const execute=promisify(execFile),git=(await execute('/usr/bin/which',['git'])).stdout.trim();
-async function fixture(t){
+async function fixture(t,{sibling}={}){
  const root=await temporaryDirectory('local-conventions'),source=path.join(root,'source'),home=path.join(root,'home'),profile=path.join(root,'rules.json'),message=path.join(source,'commit-message');
  let accepted=false;t.after(async()=>{if(accepted)await fs.rm(root,{recursive:true,force:true});else t.diagnostic('Retained local conventions fixture '+root);});await fs.mkdir(source);
- const native=async(...args)=>(await execute(git,args,{cwd:source,env:{...process.env,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'}})).stdout;
+ const native=async(...args)=>(await execute(git,args,{cwd:source,env:localGitEnvironment(root)})).stdout;
  const cli=async(args,env={})=>{try{return {code:0,...await execute(process.execPath,['--import',path.resolve('tests/cli/no-sdk-loader.mjs'),path.resolve('dist/cli/main.js'),...args],{timeout:15000,env:{...process.env,...env}})};}catch(e){if(typeof e.code==='number')return {code:e.code,stdout:e.stdout,stderr:e.stderr};throw e;}};
  await native('init','-b','feat/local');await native('config','user.name','Local Developer');await native('config','user.email','local@example.invalid');await fs.writeFile(path.join(source,'answer'),'original');await native('add','answer');await native('commit','-m','initial');await fs.writeFile(path.join(source,'answer'),'changed');await native('add','answer');
  assert.equal((await cli(['project','register','--home',home,'--id','p','--root',source])).code,0);
+ const second=sibling?path.join(root,'second'):null;
+ if(second){
+  await fs.cp(source,second,{recursive:true});
+  const registered=await cli(['project','register','--home',home,'--id',sibling,'--root',second]);
+  assert.equal(registered.code,0,registered.stderr);
+ }
  await fs.mkdir(path.join(home,'config'),{mode:0o700});await fs.writeFile(path.join(home,'config/startup.json'),'{broken',{mode:0o600});
  const rules={protectedBranches:['main'],branchPrefixes:['feat/'],commitTypes:['feat','fix'],subjectMaxLength:40,requireBody:true};
  const configure=async(revision=0,chosen=rules)=>{await fs.writeFile(profile,JSON.stringify(chosen),{mode:0o600});return cli(['local','configure','--home',home,'--project','p','--revision',String(revision),'--profile',profile]);};
  const inspect=()=>cli(['local','conventions','--home',home,'--project','p']);
  const prepare=async(text='feat(local)!: Keep intent\n\nExplain the change.\n',binary=git)=>{await fs.writeFile(message,text,{mode:0o600});return cli(['local','prepare','--home',home,'--project','p','--git-binary',binary,'--message-file',message]);};
- return {root,source,home,profile,message,rules,native,cli,configure,inspect,prepare,accept:()=>{accepted=true;}};
+ return {root,source,second,home,profile,message,rules,native,cli,configure,inspect,prepare,accept:()=>{accepted=true;}};
 }
 test('developer configures and prepares real staged work with original CLI; optional recommendations never silently apply',async t=>{
  const f=await fixture(t),absent=JSON.parse((await f.inspect()).stdout);assert.equal(absent.state,'NOT_CONFIGURED');assert.equal(absent.rules,null);assert.equal(absent.revision,0);
@@ -32,6 +39,22 @@ test('developer configures and prepares real staged work with original CLI; opti
  const db=new DatabaseSync(path.join(f.home,'state/controller.sqlite'),{readOnly:true});try{for(const table of ['works','sources','runs','role_launches','effect_operations'])assert.equal(db.prepare('SELECT COUNT(*) AS n FROM '+table).get().n,0,table);}finally{db.close();}
  const stale=await f.configure(0);assert.equal(stale.code,2);assert.match(stale.stderr,/revision changed/);assert.equal(JSON.parse((await f.inspect()).stdout).revision,1);
  const bad=await f.configure(1,{...f.rules,branchPrefixes:['feat/*']});assert.equal(bad.code,2);assert.match(bad.stderr,/glob syntax/);assert.equal(JSON.parse((await f.inspect()).stdout).revision,1);
+ f.accept();
+});
+test('a literal (detached) branch still respects protected names and actual detachment fails preparation',async t=>{
+ const f=await fixture(t);
+ await f.native('checkout','-b','(detached)');
+ const rules={...f.rules,branchPrefixes:[],protectedBranches:['(detached)']};
+ assert.equal((await f.configure(0,rules)).code,0);
+ const protectedName=JSON.parse((await f.prepare()).stdout);
+ assert.equal(protectedName.checks.find(c=>c.rule==='branch-attached').status,'PASS');
+ assert.equal(protectedName.checks.find(c=>c.rule==='protected-branch').status,'FAIL');
+ assert.equal((await f.configure(1,{...rules,protectedBranches:[]})).code,0);
+ const named=await f.prepare();assert.equal(named.code,0,named.stderr);
+ assert.equal(JSON.parse(named.stdout).observation.detached,false);
+ await f.native('checkout','--detach');
+ const detached=await f.prepare();assert.equal(detached.code,1);
+ assert.equal(JSON.parse(detached.stdout).checks.find(c=>c.rule==='branch-attached').status,'FAIL');
  f.accept();
 });
 test('actual unborn named branch can prepare, while real unmerged stages and oversized/special message inputs refuse',async t=>{
@@ -67,5 +90,40 @@ test('raw policy/message drift, unsafe messages and replacement roots are unavai
  await fs.writeFile(f.message,'fix: Readable\n\nBody',{mode:0o600});await fs.chmod(f.message,0);const unreadable=await f.cli(['local','prepare','--home',f.home,'--project','p','--git-binary',git,'--message-file',f.message]);assert.equal(unreadable.code,2);assert.match(unreadable.stderr,/LOCAL_PREPARATION_UNAVAILABLE/);assert.match(unreadable.stderr,/recovery/);await fs.chmod(f.message,0o600);
  const saved=await fs.readFile(policyFile);for(const malformed of ['{broken',saved.toString().replace('"revision": 1','"revision": 1, "revision": 1'),Buffer.from([123,34,255,34,58,49,125])]){await fs.writeFile(policyFile,malformed);const invalid=await f.inspect();assert.equal(invalid.code,2);assert.match(invalid.stderr,/invalid, unsafe or oversized/);}await fs.writeFile(policyFile,saved);
  await fs.rename(f.source,f.source+'-old');const unavailable=await f.inspect();assert.equal(unavailable.code,2);assert.match(unavailable.stderr,/LOCAL_CONVENTIONS_UNAVAILABLE/);assert.match(unavailable.stderr,/recovery/);await fs.mkdir(f.source);const replaced=await f.inspect();assert.equal(replaced.code,2);assert.match(replaced.stderr,/no longer match/);
+ f.accept();
+});
+
+test('case-distinct project IDs keep independent conventions and real staged preparation across restarts',async t=>{
+ const f=await fixture(t,{sibling:'P'});
+ const other=(command,...options)=>f.cli(['local',command,'--home',f.home,'--project','P',...options]);
+ const configured=await f.configure();assert.equal(configured.code,0,configured.stderr);
+ const original=JSON.parse(configured.stdout),originalBytes=await fs.readFile(original.path);
+ const empty=await other('conventions');assert.equal(empty.code,0,empty.stderr);
+ assert.equal(JSON.parse(empty.stdout).state,'NOT_CONFIGURED');
+ const rules={...f.rules,commitTypes:['docs']},message=path.join(f.second,'message');
+ await fs.writeFile(f.profile,JSON.stringify(rules));
+ const configure=revision=>other('configure','--revision',String(revision),'--profile',f.profile);
+ const saved=await configure(0);assert.equal(saved.code,0,saved.stderr);
+ const current=JSON.parse(saved.stdout);
+ assert.notEqual(current.path.toLowerCase(),original.path.toLowerCase());
+ assert.equal(current.revision,1);assert.deepEqual(current.rules,rules);
+ assert.equal((await configure(0)).code,2);
+ assert.deepEqual(JSON.parse((await other('conventions')).stdout),current);
+ assert.deepEqual(JSON.parse((await f.inspect()).stdout),original);
+ assert.deepEqual(await fs.readFile(original.path),originalBytes);
+ assert.equal((await f.prepare()).code,0);
+ await fs.writeFile(message,'feat: Prepare\n\nBody',{mode:0o600});
+ const prepare=()=>other('prepare','--git-binary',git,'--message-file',message);
+ const failed=await prepare();assert.equal(failed.code,1,failed.stderr);
+ assert.ok(JSON.parse(failed.stdout).checks.some(c=>c.rule==='commit-type'&&c.status==='FAIL'));
+ await fs.writeFile(message,'docs: Prepare\n\nBody');const passed=await prepare();assert.equal(passed.code,0,passed.stderr);
+ await fs.rename(original.path,path.join(f.root,'saved-p.json'));
+ assert.deepEqual(JSON.parse((await other('conventions')).stdout),current);
+ const updated=await configure(1);assert.equal(updated.code,0,updated.stderr);
+ assert.equal(JSON.parse(updated.stdout).revision,2);assert.equal(JSON.parse(updated.stdout).path,current.path);
+ const duplicate=path.join(f.home,'config','local-conventions-P.json'),before=await fs.readFile(current.path);
+ await fs.copyFile(current.path,duplicate);
+ const ambiguous=await configure(2);assert.equal(ambiguous.code,2);assert.match(ambiguous.stderr,/duplicate/);
+ assert.deepEqual(await fs.readFile(duplicate),before);assert.deepEqual(await fs.readFile(current.path),before);
  f.accept();
 });

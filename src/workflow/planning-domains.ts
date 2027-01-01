@@ -1,6 +1,5 @@
-import { isPlanningGrammar } from './types.js';
+import { isPlanningGrammar, type Role } from './types.js';
 import { planningVerificationProfile } from './role-input.js';
-import type { Role } from './types.js';
 import { isRecord, sameJson, jsonByteLength } from '../shared/values.js';
 import { sha256 } from '../shared/digest.js';
 

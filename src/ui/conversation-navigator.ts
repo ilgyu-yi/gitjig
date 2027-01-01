@@ -15,6 +15,22 @@ export function isNavigationTarget(view: NavigationConversation, currentId: stri
     if (mode === 'split') return view.conversationId !== currentId;
     return true;
 }
+
+/** A visit affects only the initial highlight. It grants no right to reopen either conversation. */
+export function projectRecoveryVisit(source: ConversationView, related: ConversationView) {
+    const scope = ({ conversationId, generation, projectId }: ConversationView) => ({ conversationId, generation, projectId });
+    return { source: scope(source), related: scope(related) };
+}
+
+export function initialNavigationFocus(roster: readonly ConversationView[], current: string, mode: ConversationNavigationMode,
+    visit?: ReturnType<typeof projectRecoveryVisit>) {
+    if (mode !== 'select') return roster.find(view => isNavigationTarget(view, current, mode))?.conversationId;
+    if (visit?.related.conversationId === current && [visit.source, visit.related].every(scope =>
+        roster.some(view => view.conversationId === scope.conversationId && view.generation === scope.generation &&
+            view.projectId === scope.projectId && isNavigationTarget(view, current)))) return visit.source.conversationId;
+    return current;
+}
+
 function navigationRoster(roster: readonly NavigationConversation[], currentId: string, mode?: ConversationNavigationMode): Conversation[] {
     const accessible = roster.filter(view => isNavigationTarget(view, currentId));
     if (mode !== 'children') return accessible;

@@ -103,8 +103,8 @@ test('cold preview verifies the original single captured user entry without expo
     }
 });
 
-for (const [entryPoint,locale,exhausted] of [[null,'en'],['error','ko'],['ready','ko'],['ready','en'],['ready','en',true],['ready','ko',true]]) test(entryPoint
-    ? exhausted ? `${locale} terminal reviews the exact pre-dispatch original after Back and explicit allowance extension`
+for (const [entryPoint,locale,exhausted,explicit] of [[null,'en'],['error','ko'],['ready','ko'],['ready','en'],['ready','en',true,4],['ready','ko',true,4],['ready','en',true],['ready','ko',true]]) test(entryPoint
+    ? exhausted ? `${locale} terminal reviews the exact pre-dispatch original after Back and ${explicit ? 'explicit' : 'default'} allowance extension`
         : `${locale} terminal opens exact interrupted request from /${entryPoint} and preserves it on Back`
     : 'reviewed first unsent request reserves one fresh attempt under its original input and work', async () => {
     const root = await temporaryDirectory('interrupted-native-retry'), home = path.join(root, 'app');
@@ -172,10 +172,11 @@ for (const [entryPoint,locale,exhausted] of [[null,'en'],['error','ko'],['ready'
             const original = tr(entryPoint==='error' ? 'error.originalInput' : 'ready.interruptedRequestNext');
             const allowance = tr('input.recoveryReviewAllowance'), held = tr('input.recoveryAllowanceRequired');
             const execution = tr('workRecovery.execution'), kind = tr('workRecovery.executionKind');
-            const confirmation = tr('workRecovery.confirmAllowance', {additional:4,kind});
+            const additional = explicit ?? 1000;
+            const confirmation = tr('workRecovery.confirmAllowance', {additional,kind});
             const workTitle = tr('workRecovery.title', {id:'W',state:'INTERRUPTED'});
             const afterExtension = queries.filter(query => query.sql !== 'SELECT * FROM budgets ORDER BY rowid').concat(
-                {sql:"SELECT kind,lim,consumed,reserved FROM budgets WHERE lineage='W' ORDER BY kind",rows:[['execution',5,1,0],['resolution',2,0,0]]},
+                {sql:"SELECT kind,lim,consumed,reserved FROM budgets WHERE lineage='W' ORDER BY kind",rows:[['execution',1+additional,1,0],['resolution',2,0,0]]},
                 {sql:"SELECT COUNT(*) FROM sources WHERE json_extract(origin,'$.kind')='owner-budget-extension'",rows:[[1]]},
             );
             const steps = exhausted ? [
@@ -186,12 +187,14 @@ for (const [entryPoint,locale,exhausted] of [[null,'en'],['error','ko'],['ready'
                 step(workTitle,'\x1b'),
                 step(tr('input.recoveryAllowanceNext'),'\r'),
                 step(held,allowance+'\r'),
-                step(workTitle,execution+'\r'),
-                step(tr('workRecovery.additional',{kind,available:0}),'\r'),
+                step(workTitle,tr('workRecovery.more')+'\r'),
+                step(tr('workRecovery.backToSummary'),execution+'\r'),
+                step(tr('workRecovery.additional',{kind,available:0}),(explicit ?? '')+'\r'),
                 step(tr('workRecovery.allowanceReason'),'Review allowance for exact original\r'),
                 step(tr('review.openConfirmation'),'\r'),
                 step(confirmation,confirmation+'\r'),
                 step(tr('workRecovery.extended',{kind}),'\x1b',afterExtension),
+                step('Continue this exact request','\x1b',afterExtension),
                 step(tr('input.recoveryPreDispatchNext'),'\r',afterExtension),
                 step(tr('input.recoveryPreDispatchRetry'),'\x1b',afterExtension),
                 step(tr('input.recoveryPreDispatchNext'),'\x1b',afterExtension),

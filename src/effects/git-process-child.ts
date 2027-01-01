@@ -4,8 +4,9 @@ import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
+import { maximumGitOutputBytes, maximumNativeGitCommandTimeoutMs } from '../app/operational-limits.js';
 import { assertNativeGitBinaryMetadata } from './native-initialized.js';
-import { sourceConfigFacts } from './source-policy.js';
+import { assertReceiverBranch, assertSourceReferences, sourceConfigFacts } from './source-policy.js';
 import type { NativeGitFileMetadata } from './types.js';
 import { sha256 } from '../shared/digest.js';
 import { sameJson } from '../shared/values.js';
@@ -14,6 +15,8 @@ interface Descriptor {
     authProfile?: 'fd4-config-env-v1';
     sourcePolicyOutput?: { targetPath: string };
     sourceDiagnostics?: true;
+    sourceCreation?: { destinationRef: string; integrationCommit: string };
+    localForward?: { kind: 'forward'; destinationRef: string; integrationCommit: string };
     parentPid: number;
     commandId: string;
     directory: string;
@@ -51,6 +54,7 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
     process.on(signal, () => { cancelled = true; stopChild(); });
 const descriptorPath = process.argv[2];
 let admitted: Descriptor | undefined, admittedIdentity: Record<string, unknown> | undefined, actualGitStarted = false;
+let deadline: NodeJS.Timeout | undefined;
 function ownedFile(file: string, max: number): Buffer {
     const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
     try {
@@ -117,7 +121,8 @@ try {
         ? fs.realpathSync(d.binary) !== d.binary
         : path.resolve(d.binary) !== d.binary || d.binary.includes('\0')) || !Array.isArray(d.argv) ||
         d.argv.some(v => typeof v !== 'string' || v.includes('\0')) || !Number.isSafeInteger(d.timeoutMs) || d.timeoutMs < 1 ||
-        d.timeoutMs > 120000 || !Number.isSafeInteger(d.maxStdout) || d.maxStdout < 1 || d.maxStdout > 512 * 1024 * 1024 + 1)
+        d.timeoutMs > maximumNativeGitCommandTimeoutMs || !Number.isSafeInteger(d.maxStdout) || d.maxStdout < 1 || d.maxStdout > 512 * 1024 * 1024 + 1 ||
+        !Number.isSafeInteger(d.excerptBytes) || d.excerptBytes < 1 || d.excerptBytes > maximumGitOutputBytes)
         throw new Error('Unsupported supervisor command bounds');
     if (d.sourcePolicyOutput && (d.authProfile || !path.isAbsolute(d.sourcePolicyOutput.targetPath) ||
         !sameJson(d.argv.slice(-6), ['config', '--null', '--show-origin', '--show-scope', '--list', '--includes'])))
@@ -138,7 +143,8 @@ try {
         auth = await new Promise<Buffer>((resolve, reject) => {
             const chunks: Buffer[] = [];
             let length = 0, done = false;
-            const timer = setTimeout(() => finish(Error('Credential envelope deadline')), d.timeoutMs);
+            // The local credential pipe does not need the full network transfer time.
+            const timer = setTimeout(() => finish(Error('Credential envelope deadline')), Math.min(d.timeoutMs, 120_000));
             const finish = (error?: Error) => {
                 if (done)
                     return;
@@ -254,7 +260,7 @@ try {
         if (!unknownTimer)
             unknownTimer = setTimeout(() => finish(null, 'unknown'), 2000);
     };
-    const deadline = setTimeout(() => { timedOut = true; stopChild(); }, d.timeoutMs);
+    deadline = setTimeout(() => { timedOut = true; stopChild(); }, d.timeoutMs);
     if (parentGone() || cancelled || stopping) {
         aborted = true;
         settled = true;
@@ -272,10 +278,24 @@ try {
             finish(null, 'confirmed');
         }
         else {
-            if (d.expectedBinary !== undefined) {
-                try { assertNativeGitBinaryMetadata(d.binary, d.expectedBinary); }
-                catch (error) { clearTimeout(deadline); throw error; }
+            if (d.sourceCreation !== undefined || d.localForward !== undefined) {
+                try {
+                    const { destinationRef, integrationCommit } = d.sourceCreation ?? d.localForward!, root = d.argv.at(-2);
+                    if (d.authProfile || (d.sourceCreation !== undefined) !== !!d.sourceDiagnostics ||
+                        (d.sourceCreation !== undefined) === (d.localForward !== undefined) || !root || !path.isAbsolute(root) || d.argv.at(-3) !== '--' ||
+                        d.argv.at(-1) !== integrationCommit + ':' + destinationRef || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(integrationCommit))
+                        throw Error('Invalid local branch operands');
+                    const format = integrationCommit.length === 64 ? 'sha256' : 'sha1';
+                    if (d.sourceCreation)
+                        assertSourceReferences(path.join(root, '.git'), destinationRef, format, true);
+                    else
+                        assertReceiverBranch(root, destinationRef, format);
+                } catch {
+                    throw Error('Literal local branch or worktree reservation unavailable before Git start');
+                }
             }
+            if (d.expectedBinary !== undefined)
+                assertNativeGitBinaryMetadata(d.binary, d.expectedBinary);
             child = spawn(d.binary, d.argv, { cwd: d.cwd, env: d.env, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
             gitPid = child.pid ?? null;
             gitStarted = gitPid !== null;
@@ -340,6 +360,10 @@ try {
     }
 }
 catch (error) {
+    // The caller joins this helper. A failed preflight has no Git process
+    // to supervise and must not retain the entire command allowance.
+    if (!actualGitStarted)
+        clearTimeout(deadline);
     if (admitted && admittedIdentity && !actualGitStarted) {
         try {
             const empty = Buffer.alloc(0), diagnostic = sanitize(Buffer.from(String(error))).toString('utf8');

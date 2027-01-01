@@ -1,10 +1,77 @@
 import { randomUUID } from 'node:crypto';
+import { addAbortListener } from 'node:events';
+import { isDeepStrictEqual } from 'node:util';
 import { Store } from './store.js';
 import {
-    openContributionReader, createOwnedContributionReader, validateContributionResource, type ContributionReader, type ContributionResource,
+    openContributionReader, createOwnedContributionReader, type ContributionReader, type ContributionResource,
     type ContributionReadOptions
 } from '../platform/github-contributions.js';
+import { checkGitHubRead, GitHubReadInterruption, githubReadSignal, hostedOperationSignal } from '../platform/github-transport.js';
 import { jsonSha256, sha256 } from '../shared/digest.js';
+import {
+    contributionRegistration, contributionRequest, contributionSource, registeredContribution, RegistrationUnavailable, trackedResourceLimit, trackedRows,
+    type ContributionContext
+} from './contribution-registration.js';
+import { isUuidV4 } from '../shared/values.js';
+
+interface SummaryRevision {
+    id: string;
+    revision: number;
+    member_fingerprint: string;
+    data: string;
+}
+function summaryRecord(raw: string) {
+    try { return JSON.parse(raw); }
+    catch { throw Error('Retained contribution summary evidence unavailable; inspect the original records'); }
+}
+
+const facets = ['intent', 'verification', 'review', 'acceptance'] as const;
+type Facet = typeof facets[number];
+
+function selectedValue(kind: Facet, data: { value?: unknown } | null, payloadHash: string, mergeSha?: string) {
+    const value = data?.value;
+    if (!value || typeof value !== 'object' || jsonSha256(value) !== payloadHash ||
+        kind === 'acceptance' && (!mergeSha || !('mergeSha' in value) || value.mergeSha !== mergeSha))
+        throw Error('Selected contribution observation unavailable or inconsistent; inspect the tracked resource');
+    return value as Record<string, any>;
+}
+
+function outcomeCounts(rows: Record<string, string>[], checks = false) {
+    if (!Array.isArray(rows)) throw Error('Missing retained outcomes');
+    const counts = new Map<string, number>();
+    for (const row of rows) {
+        const outcome = checks ? row.conclusion ?? row.status : row.state;
+        if (typeof outcome !== 'string' || !/^[a-z_]+$/i.test(outcome)) throw Error('Invalid retained outcome');
+        counts.set(outcome, (counts.get(outcome) ?? 0) + 1);
+    }
+    return Object.fromEntries(counts);
+}
+
+/** Refresh can select a previously seen payload without appending a history row. */
+function describeSelection(kind: Facet, observation: { id: string; data: any; payload_hash: string } | undefined, mergeSha?: string) {
+    try {
+        if (observation) {
+            const observationId = observation.id, value = selectedValue(kind, observation.data, observation.payload_hash, mergeSha);
+            if (kind === 'intent') return { observationId, observedUpdatedAt: value.observedUpdatedAt };
+            if (kind === 'acceptance') return { observationId, mergeSha };
+            const headSha = value.headSha;
+            if (typeof headSha === 'string' && /^[a-f0-9]{40}$/.test(headSha)) {
+                if (kind === 'verification')
+                    return { observationId, headSha, checks: outcomeCounts(value.checks, true), statuses: outcomeCounts(value.statuses) };
+                const rows: Record<string, string>[] = value.rows;
+                return {
+                    observationId, headSha,
+                    reviewsOnHead: outcomeCounts(rows.filter(row => row.commitSha === headSha)),
+                    reviewsOnOtherCommits: outcomeCounts(rows.filter(row => row.commitSha !== headSha))
+                };
+            }
+        }
+    } catch {
+        // Preserve readable history even when a retained selection cannot be substantiated.
+    }
+    return { state: 'UNAVAILABLE' as const };
+}
+
 /** Compare only native identity/version operands; arrival time is never a version. */
 function selectionConflict(kind: string, old: any, next: any): string | null {
     if (kind === 'intent') {
@@ -16,11 +83,11 @@ function selectionConflict(kind: string, old: any, next: any): string | null {
         return null;
     }
     const compareRows = (before: any[], after: any[], checks = false): string | null => {
-        const ids = new Set(after.map(r => r.id));
-        if (before.some(r => !ids.has(r.id)))
+        const byId = new Map(after.map(r => [r.id, r]));
+        if (before.some(r => !byId.has(r.id)))
             return 'known native IDs absent; list ordering/deletion unavailable';
         for (const a of before) {
-            const b = after.find(r => r.id === a.id);
+            const b = byId.get(a.id);
             if (jsonSha256(a) === jsonSha256(b))
                 continue;
             if (!checks && a.state === 'PENDING' && ['APPROVED', 'COMMENTED', 'CHANGES_REQUESTED'].includes(b.state) && !a.submittedAt &&
@@ -46,16 +113,22 @@ function selectionConflict(kind: string, old: any, next: any): string | null {
         return compareRows(old.checks, next.checks, true) ?? compareRows(old.statuses, next.statuses);
     return jsonSha256(old) === jsonSha256(next) ? null : 'immutable acceptance observation conflicts';
 }
+interface RefreshInput {
+    resourceIds?: readonly string[];
+    signal?: AbortSignal;
+}
+type Observe = (resource: ContributionResource, signal?: AbortSignal) => ReturnType<ContributionReader['observe']>;
+
 export class Contributions {
     private reader?: ContributionReader;
-    private jobs = new Map<string, Promise<unknown>>();
+    private activeReads: { reader: ContributionReader | undefined; jobs: Map<string, Promise<unknown>> } | undefined;
     private abort = new AbortController();
     private timer?: NodeJS.Timeout;
     private stopped = false;
     constructor(private s: Store, private assertOpen: () => void) {}
     configure(options: ContributionReadOptions) {
         this.assertOpen();
-        if (this.jobs.size)
+        if (this.activeReads)
             throw Error('Contribution reader busy; settle before replacing credential');
         this.reader = openContributionReader(options);
     }
@@ -63,44 +136,80 @@ export class Contributions {
         origin: string;
     }) {
         this.assertOpen();
-        if (this.jobs.size)
+        if (this.activeReads)
             throw Error('Contribution reader busy');
         this.reader = createOwnedContributionReader(options);
     }
-    private resource(id: string) {
-        const row = this.s.one('SELECT * FROM tracked_resources WHERE id=?', id);
-        if (!row)
-            throw Error('Unknown tracked resource');
-        return { ...row, data: JSON.parse(row.data) };
+    private resource(id: string, expectedIdentity?: string) {
+        const { row, data, input, identity } = registeredContribution(this.s, id);
+        if (expectedIdentity && expectedIdentity !== identity) throw new RegistrationUnavailable();
+        return { ...row, data, input, identity };
     }
-    private read(input: ContributionResource, signal?: AbortSignal) {
-        if (!this.reader)
-            throw Error('Contribution reader not configured; no network attempted');
-        return this.reader.observe(input, signal ? AbortSignal.any([signal, this.abort.signal]) : this.abort.signal);
-    }
-    private own<T>(key: string, work: () => Promise<T>): Promise<T> {
+    private async own<T>(key: string, signal: AbortSignal | undefined, work: (observe: Observe) => Promise<T>, automatic?: ContributionReader): Promise<T> {
         this.assertOpen();
         if (this.stopped)
             throw Error('Contribution collector stopping');
-        const prior = this.jobs.get(key);
-        if (prior)
-            return prior as Promise<T>;
-        const p = Promise.resolve().then(work).finally(() => this.jobs.delete(key));
-        this.jobs.set(key, p);
+        checkGitHubRead(signal);
+        const reader = automatic ?? this.reader;
+        const { jobs } = this.activeReads ??= { reader, jobs: new Map<string, Promise<unknown>>() };
+        if (this.activeReads.reader !== reader)
+            throw Error('Contribution reader busy; wait for the original observation to settle');
+        const prior = jobs.get(key);
+        if (prior) {
+            // A joining caller owns no part of the original transport or mutation.
+            if (!signal)
+                return prior as Promise<T>;
+            let listener: Disposable | undefined;
+            const cancelled = new Promise<never>((_, reject) => {
+                listener = addAbortListener(signal, () => reject(new GitHubReadInterruption(signal)));
+            });
+            try {
+                const result = await Promise.race([prior, cancelled]);
+                checkGitHubRead(signal);
+                return result as T;
+            }
+            finally {
+                listener?.[Symbol.dispose]();
+            }
+        }
+        const p = Promise.resolve().then(() => {
+            // Cancellation while queued is not a failed observation.
+            checkGitHubRead(signal);
+            return work((input, operation) => {
+                if (!reader)
+                    throw Error('Contribution reader not configured; no network attempted');
+                return reader.observe(input, githubReadSignal([operation, this.abort.signal]), automatic ? 'automatic' : 'foreground');
+            });
+        }).finally(() => {
+            jobs.delete(key);
+            if (!jobs.size) this.activeReads = undefined;
+        });
+        jobs.set(key, p);
         return p;
     }
+    private requireTrackingCapacity() {
+        if (this.s.one('SELECT COUNT(*) AS n FROM tracked_resources').n >= trackedResourceLimit)
+            throw Error(`This profile tracks up to ${trackedResourceLimit} resources. Inspect the existing resources.`);
+    }
     track(request: ContributionResource, signal?: AbortSignal) {
-        const input = structuredClone(request);
-        validateContributionResource(input);
+        const input = contributionRequest(request);
         const existingPath = this.s.one('SELECT id FROM tracked_resources WHERE repository_id=? AND repository_node=? AND kind=? AND number=?',
             input.repository.repositoryId, input.repository.repositoryNodeId, input.kind, input.number);
-        if (existingPath && jsonSha256(this.resource(existingPath.id).data.input) !== jsonSha256(input))
+        if (existingPath && !isDeepStrictEqual(this.resource(existingPath.id).input, input))
             throw Error('Tracked canonical request differs; explicit native rebind required');
         if (existingPath)
-            return this.refresh({ resourceIds: [existingPath.id], ...(signal ? { signal } : {}) }).then(() => this.inspect(existingPath.id));
-        return this.own('track:' + jsonSha256(input), async () => {
-            const bundle = await this.read(input, signal);
+            return this.refresh({ resourceIds: [existingPath.id], ...(signal ? { signal } : {}) }).then(([result]) => {
+                checkGitHubRead(signal);
+                if (!result || result.resourceId !== existingPath.id) throw Error('Original contribution refresh unavailable');
+                if (result.state === 'unavailable')
+                    return { observation: result.state, reason: result.reason, ...this.inspect(existingPath.id) };
+                return { observation: result.state, ...result.view };
+            });
+        return this.own('track:' + jsonSha256(input), signal, async observe => {
+            this.requireTrackingCapacity();
+            const bundle = await observe(input, signal);
             this.assertOpen();
+            checkGitHubRead(signal);
             return this.s.tx(() => {
                 let row = this.s.one('SELECT id FROM tracked_resources WHERE repository_id=? AND repository_node=? AND resource_id=? AND resource_node=? AND kind=?',
                     input.repository.repositoryId, input.repository.repositoryNodeId, bundle.identity.id, bundle.identity.nodeId, input.kind);
@@ -108,8 +217,7 @@ export class Contributions {
                     if (this.s.one('SELECT id FROM tracked_resources WHERE repository_id=? AND repository_node=? AND kind=? AND number=?',
                         input.repository.repositoryId, input.repository.repositoryNodeId, input.kind, input.number))
                         throw Error('Tracked path resource identity changed; explicit reconciliation required');
-                    if (this.s.one('SELECT COUNT(*) AS n FROM tracked_resources').n >= 16)
-                        throw Error('Tracked-resource profile limit16; inspect existing resources');
+                    this.requireTrackingCapacity();
                     row = { id: randomUUID() };
                     const registrationSource = randomUUID();
                     this.s.run('INSERT INTO sources VALUES(?,?,?,?)', registrationSource, null,
@@ -122,13 +230,15 @@ export class Contributions {
                         input.repository.repositoryNodeId, bundle.identity.id, bundle.identity.nodeId, input.number,
                         JSON.stringify({ input, registrationSource, selected: {}, missing: [], merged: false }));
                 }
+                if (!isDeepStrictEqual(this.resource(row.id).input, input))
+                    throw Error('Tracked canonical request differs; explicit native rebind required');
                 this.record(row.id, bundle);
-                return this.inspect(row.id);
+                return { observation: 'observed' as const, ...this.inspect(row.id) };
             });
         });
     }
-    private record(id: string, bundle: Awaited<ReturnType<ContributionReader['observe']>>) {
-        const row = this.resource(id);
+    private record(id: string, bundle: Awaited<ReturnType<ContributionReader['observe']>>, expectedIdentity?: string) {
+        const row = this.resource(id, expectedIdentity);
         if (bundle.identity.id !== row.resource_id || bundle.identity.nodeId !== row.resource_node)
             throw Error('Tracked native resource replaced');
         const priorMerge = row.data.mergeSha;
@@ -167,28 +277,37 @@ export class Contributions {
             }),
             id);
     }
-    refresh(input: {
-        resourceIds?: readonly string[];
-        signal?: AbortSignal;
-    } = {}) {
+    async refresh(input: RefreshInput = {}) {
+        return Promise.all(this.refreshJobs(input).map(job => job.then(read => read())));
+    }
+    /** Damaged records must neither supply a read target nor starve other resources in a background round. */
+    private refreshTargets(automatic: boolean) {
+        const targets: { id: string; lastAttempt: number }[] = [];
+        for (const row of trackedRows(this.s)) {
+            try {
+                const { data } = contributionRegistration(this.s, row);
+                targets.push({ id: row.id, lastAttempt: Number.isSafeInteger(data.lastAttempt) ? data.lastAttempt : 0 });
+            } catch (error) {
+                if (!(error instanceof RegistrationUnavailable)) throw error;
+                if (!automatic) targets.push({ id: row.id, lastAttempt: Infinity });
+            }
+        }
+        return targets.sort((a, b) => a.lastAttempt - b.lastAttempt || a.id.localeCompare(b.id)).slice(0, 4).map(row => row.id);
+    }
+    private refreshJobs(input: RefreshInput, automatic?: ContributionReader) {
+        const { signal } = input;
         const ids = input.resourceIds
             ? [...new Set(input.resourceIds)]
-            : this.s.all('SELECT id FROM tracked_resources ORDER BY COALESCE(json_extract(data,\'$.lastAttempt\'),0),id LIMIT 4').map(r => r.id);
+            : this.refreshTargets(!!automatic);
         if (ids.length > 4)
-            throw Error('Contribution refresh supports at most4 resources per round');
-        return Promise.all(ids.map(id => this.own('resource:' + id, async () => {
+            throw Error('Contribution refresh supports at most 4 resources per round');
+        return ids.map(id => this.own('resource:' + id, signal, async observe => {
             const row = this.resource(id);
             let bundle: Awaited<ReturnType<ContributionReader['observe']>> | undefined;
-            try {
-                bundle = await this.read(row.data.input, input.signal);
-                this.assertOpen();
-                this.s.tx(() => this.record(id, bundle!));
-                return { resourceId: id, state: 'observed', view: this.inspect(id) };
-            }
-            catch (e) {
+            const unavailable = (e: unknown) => {
                 this.assertOpen();
                 this.s.tx(() => {
-                    const latest = this.resource(id);
+                    const latest = this.resource(id, row.identity);
                     if (bundle) {
                         const payloadHash = jsonSha256(bundle), producer = jsonSha256([id, 'unselected-native-conflict']);
                         this.s.run('INSERT OR IGNORE INTO contribution_observations VALUES(?,?,?,?,?,?,?)', randomUUID(), id,
@@ -198,9 +317,30 @@ export class Contributions {
                     this.s.run('UPDATE tracked_resources SET data=? WHERE id=?',
                         JSON.stringify({ ...latest.data, lastAttempt: Date.now(), missing: ['bundle: ' + String(e)] }), id);
                 });
-                return { resourceId: id, state: 'unavailable', reason: String(e) };
+                return { resourceId: id, state: 'unavailable' as const, reason: String(e) };
+            };
+            try {
+                bundle = await observe(row.input, signal);
+                this.assertOpen();
+                checkGitHubRead(signal);
+                this.s.tx(() => this.record(id, bundle!, row.identity));
             }
-        })));
+            catch (error) {
+                const failure = unavailable(error);
+                return () => failure;
+            }
+            // A foreground caller can join the collector even as the read
+            // settles. Share one history view, and skip it for unattended reads.
+            const inspect = () => {
+                try { return { resourceId: id, state: 'observed' as const, view: this.inspect(id) }; }
+                catch (error) { return unavailable(error); }
+            };
+            let result = automatic ? undefined : inspect();
+            return () => result ??= inspect();
+        }, automatic).catch(error => {
+            if (!(error instanceof RegistrationUnavailable)) throw error;
+            return () => ({ resourceId: id, state: 'unavailable' as const, reason: error.message });
+        }));
     }
     setParent(request: {
         childId: string;
@@ -208,21 +348,24 @@ export class Contributions {
         expectedRevision: number;
     }, signal?: AbortSignal) {
         const input = structuredClone(request);
-        return this.own('parent:' + jsonSha256(input), async () => {
+        return this.own('parent:' + jsonSha256(input), signal, async observe => {
             this.assertOpen();
             const child = this.resource(input.childId), parent = input.parentId ? this.resource(input.parentId) : null;
             if (!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0)
                 throw Error('Link revision invalid');
             if (parent && (child.repository_id !== parent.repository_id || child.repository_node !== parent.repository_node))
                 throw Error('Summary parent must use same BASE repository');
-            for (const row of [child, ...(parent ? [parent] : [])]) {
-                const bundle = await this.read(row.data.input, signal);
+            const operation = hostedOperationSignal(signal);
+            const endpoints = parent ? [child, parent] : [child];
+            for (const row of endpoints) {
+                const bundle = await observe(this.resource(row.id, row.identity).input, operation);
                 if (bundle.identity.id !== row.resource_id || bundle.identity.nodeId !== row.resource_node)
                     throw Error('Summary parent endpoint identity changed');
             }
             this.assertOpen();
             return this.s.tx(() => {
-                signal?.throwIfAborted();
+                checkGitHubRead(operation);
+                for (const row of endpoints) this.resource(row.id, row.identity);
                 const old = this.s.one('SELECT * FROM resource_links WHERE child=?', child.id);
                 const revision = old?.revision ?? 0;
                 if (revision !== input.expectedRevision || revision === Number.MAX_SAFE_INTEGER)
@@ -253,52 +396,23 @@ export class Contributions {
         });
     }
     /** Complete bounded historical registry. Never refreshes or prepares a summary. */
-    list() {
+    list(context: ContributionContext = 'discovery') {
         this.assertOpen();
-        const rows = this.s.all('SELECT id,kind,repository_id,repository_node,resource_id,resource_node,number,CASE WHEN length(CAST(data AS BLOB))<=131072 THEN data ELSE NULL END AS data FROM tracked_resources ORDER BY repository_id,repository_node,kind,number,id LIMIT 17');
-        if (rows.length > 16)
-            throw Error('Tracked-resource inventory exceeds the supported limit16; reconcile original records before discovery');
+        const rows = trackedRows(this.s, context);
         return {
             scope: 'Retained GitHub resources only; not current remote state or workflow acceptance', resources: rows.map(row => {
                 try {
-                    if (typeof row.data !== 'string' || Buffer.byteLength(row.data) > 131072)
-                        throw Error('Invalid retained data');
-                    const data = JSON.parse(row.data);
-                    validateContributionResource(data.input);
-                    const input: ContributionResource = {
-                        repository: {
-                            owner: data.input.repository.owner, repository: data.input.repository.repository,
-                            repositoryId: data.input.repository.repositoryId, repositoryNodeId: data.input.repository.repositoryNodeId
-                        }, kind: data.input.kind, number: data.input.number
-                    };
-                    if (row.kind !== input.kind || row.number !== input.number || row.repository_id !== input.repository.repositoryId ||
-                        row.repository_node !== input.repository.repositoryNodeId ||
-                        !Number.isSafeInteger(row.resource_id) || row.resource_id < 1 || typeof row.resource_node !== 'string' ||
-                        !row.resource_node || row.resource_node.length > 1024 ||
-                        typeof data.merged !== 'boolean' || !Array.isArray(data.missing) ||
-                        !data.missing.every((value: unknown) => typeof value === 'string') ||
-                        data.merged && (typeof data.mergeSha !== 'string' || !/^[a-f0-9]{40}$/.test(data.mergeSha)) ||
-                        !data.merged && data.mergeSha != null || typeof data.registrationSource !== 'string')
-                        throw Error('Invalid retained identity');
-                    const source = this.s.one('SELECT CASE WHEN length(CAST(origin AS BLOB))<=4096 THEN origin ELSE NULL END AS origin,CASE WHEN length(CAST(raw AS BLOB))<=131072 THEN raw ELSE NULL END AS raw FROM sources WHERE id=?',
-                        data.registrationSource);
-                    if (!source || typeof source.origin !== 'string' || typeof source.raw !== 'string')
-                        throw Error('Unavailable bounded registration provenance');
-                    const registration = JSON.parse(source.raw);
-                    if (!source || JSON.parse(source.origin).kind !== 'owner-resource-track' || jsonSha256(registration.request) !== jsonSha256(data.input) ||
-                        registration.repositoryId !== row.repository_id || registration.repositoryNodeId !== row.repository_node ||
-                        registration.validatedIdentity.id !== row.resource_id || registration.validatedIdentity.nodeId !== row.resource_node)
-                        throw Error('Invalid registration provenance');
+                    const { data, input } = contributionRegistration(this.s, row);
                     return {
-                        state: 'RETAINED' as const, resourceId: row.id as string, input, nativeId: row.resource_id as number,
-                        nodeId: row.resource_node as string,
+                        state: 'RETAINED' as const, resourceId: row.id, input, nativeId: row.resource_id,
+                        nodeId: row.resource_node,
                         merged: data.merged as boolean, mergeSha: (data.mergeSha ?? null) as string | null, missingCount: data.missing.length as number
                     };
                 }
-                catch {
+                catch (error) {
+                    if (!(error instanceof RegistrationUnavailable)) throw error;
                     return {
-                        state: 'UNAVAILABLE' as const, resourceId: row.id as string,
-                        reason: 'Retained identity or registration provenance unavailable; original records were kept'
+                        state: 'UNAVAILABLE' as const, resourceId: row.id, reason: error.message
                     };
                 }
             })
@@ -307,60 +421,112 @@ export class Contributions {
     inspect(id: string) {
         this.assertOpen();
         const r = this.resource(id);
+        const observations = this.s.all('SELECT * FROM contribution_observations WHERE resource=? ORDER BY rowid', id)
+            .map(o => ({ ...o, data: JSON.parse(o.data) }));
+        const applicable = facets.filter(kind => kind === 'intent' || r.kind === 'pull-request' && (kind !== 'acceptance' || r.data.merged));
+        const selected = Object.fromEntries(applicable.map(kind => {
+            const observation = observations.find(o => o.id === r.data.selected?.[kind] && o.facet === kind);
+            return [kind, describeSelection(kind, observation, r.data.mergeSha)];
+        }));
         return {
             resourceId: id, kind: r.kind, registrationSourceId: r.data.registrationSource ?? null, nativeId: r.resource_id,
-            nodeId: r.resource_node, input: r.data.input, merged: r.data.merged, mergeSha: r.data.mergeSha ?? null, missing: r.data.missing,
-            observations: this.s.all('SELECT * FROM contribution_observations WHERE resource=? ORDER BY rowid', id).map(o => ({ ...o, data: JSON.parse(o.data) })),
+            nodeId: r.resource_node, input: r.data.input, merged: r.data.merged, mergeSha: r.data.mergeSha ?? null,
+            selected, missing: r.data.missing, observations,
             parent: this.s.one('SELECT * FROM resource_links WHERE child=?', id) ?? null
         };
     }
-    private projection(resourceId: string) {
-        const target = this.resource(resourceId), selected: string[] = [], missing: string[] = [], rows: string[] = [], links: unknown[] = [];
-        for (const resource of this.s.all('SELECT id FROM tracked_resources ORDER BY id')) {
-            const r = this.resource(resource.id);
-            const pathLinks: unknown[] = [];
-            let cursor: string | null = r.id, depth = 0;
-            const seen = new Set<string>();
-            let reaches = false;
-            while (cursor) {
-                if (seen.has(cursor) || depth++ >= 16)
-                    throw Error('Summary route cycle/depth');
-                seen.add(cursor);
-                if (cursor === target.id) {
-                    reaches = true;
-                    break;
-                }
-                const link = this.s.one('SELECT * FROM resource_links WHERE child=?', cursor);
-                if (link)
-                    pathLinks.push(link);
-                cursor = link?.parent ?? null;
+    /** Follow only descendants of this target. A broken, unrelated registration cannot supply or block its evidence. */
+    private summaryRoutes(resourceId: string) {
+        const resources = new Map(this.list().resources.map(r => [r.resourceId, r]));
+        const registered = (id: string) => {
+            const resource = resources.get(id);
+            if (resource?.state !== 'RETAINED')
+                throw Error('Contribution registration unavailable; inspect the original tracked resource');
+            return resource;
+        };
+        const routes = new Map<string, unknown[]>();
+        const visit = (parent: ReturnType<typeof registered>, path: unknown[]) => {
+            if (routes.has(parent.resourceId) || path.length >= 16)
+                throw Error('Summary route cycle/depth');
+            routes.set(parent.resourceId, path);
+            for (const link of this.s.all('SELECT * FROM resource_links WHERE parent=?', parent.resourceId)) {
+                const child = registered(link.child), data = summaryRecord(link.data);
+                if (data?.kind !== 'summary-parent' || typeof data.sourceId !== 'string' || !Number.isSafeInteger(link.revision) ||
+                    link.revision < 1 || data.priorRevision !== link.revision - 1)
+                    throw Error('Contribution summary route inconsistent; inspect the original parent link');
+                const source = contributionSource(this.s, data.sourceId);
+                const origin = summaryRecord(source.origin), raw = summaryRecord(source.raw);
+                if (child.input.repository.repositoryId !== parent.input.repository.repositoryId ||
+                    child.input.repository.repositoryNodeId !== parent.input.repository.repositoryNodeId ||
+                    origin?.kind !== 'owner-resource-parent' || origin.childNativeId !== child.nativeId || origin.childNodeId !== child.nodeId ||
+                    origin.parentNativeId !== parent.nativeId || origin.parentNodeId !== parent.nodeId ||
+                    raw?.childId !== child.resourceId || raw.newParentId !== parent.resourceId || raw.revision !== link.revision)
+                    throw Error('Contribution summary route inconsistent; inspect the original parent link');
+                visit(child, [link, ...path]);
             }
-            if (!reaches || r.kind !== 'pull-request' || !r.data.merged)
+        };
+        visit(registered(resourceId), []);
+        return routes;
+    }
+    private projection(resourceId: string) {
+        const routes = this.summaryRoutes(resourceId);
+        const target = this.resource(resourceId), selected: string[] = [], missing: string[] = [], rows: string[] = [], links: unknown[] = [];
+        // Preserve the original resource order and child-to-parent link order in the membership fingerprint.
+        for (const id of [...routes.keys()].sort()) {
+            const r = id === resourceId ? target : this.resource(id);
+            if (r.kind !== 'pull-request' || !r.data.merged)
                 continue;
-            links.push(...pathLinks);
+            links.push(...routes.get(id)!);
             const obs = this.s.all('SELECT id FROM contribution_observations WHERE resource=? ORDER BY id', r.id);
             selected.push(...obs.map(o => o.id));
             missing.push(...r.data.missing.map((m: string) => r.id + ': ' + m));
             rows.push(`PR #${r.number} (${r.resource_node}), merge ${r.data.mergeSha}`);
-            for (const kind of ['intent', 'verification', 'review', 'acceptance']) {
+            for (const kind of facets) {
                 const oid = r.data.selected[kind];
-                const o = oid ? this.s.one('SELECT data FROM contribution_observations WHERE id=?', oid) : null;
-                if (!o)
+                if (!oid) {
                     missing.push(`${r.id}: ${kind} unavailable`);
-                rows.push(`${kind}: ${o ? JSON.stringify(JSON.parse(o.data).value) : 'unavailable'}`);
+                    rows.push(`${kind}: unavailable`);
+                    continue;
+                }
+                const o = this.s.one('SELECT data,payload_hash FROM contribution_observations WHERE id=? AND resource=? AND facet=?', oid, r.id, kind);
+                const value = selectedValue(kind, o && summaryRecord(o.data), o?.payload_hash, r.data.mergeSha);
+                rows.push(`${kind}: ${JSON.stringify(value)}`);
             }
         }
         selected.sort();
         const memberFingerprint = jsonSha256([selected, links, rows, missing]);
-        return { target, selected, missing, rows, links, memberFingerprint };
+        // A recurring projection can reuse an earlier revision. Its number is part of the host-rendered bytes.
+        const render = (revision: number) => {
+            if (!Number.isSafeInteger(revision) || revision < 1)
+                throw Error('Contribution summary revision unavailable; inspect the original records');
+            const body = rows.length
+                ? `Tracked merge contribution summary revision ${revision}\n\n${rows.join('\n')}\n\nCoverage: tracked native observations only; no whole-workflow or historical authority certification.\n${missing.length
+                    ? 'Incomplete: ' + missing.join('; ')
+                    : 'All declared facets observed within the native endpoint scope.'}`
+                : 'No merged tracked contributions observed; not a completion record.';
+            return {
+                resourceId: target.id, target: target.data.input, memberFingerprint, body,
+                payloadHash: sha256(body), complete: rows.length > 0 && missing.length === 0, missing,
+                contributionCount: rows.filter(v => v.startsWith('PR #')).length, publication: 'not-prepared'
+            };
+        };
+        return { target, selected, memberFingerprint, render };
+    }
+    private retainedSummary(current: ReturnType<Contributions['projection']>, row: SummaryRevision) {
+        const expected = current.render(row.revision);
+        const members = this.s.all('SELECT observation FROM summary_members WHERE revision=? ORDER BY observation', row.id).map(r => r.observation);
+        if (!isUuidV4(row.id) || row.member_fingerprint !== current.memberFingerprint ||
+            !isDeepStrictEqual(members, current.selected) || !isDeepStrictEqual(summaryRecord(row.data), expected))
+            throw Error('Contribution summary is incomplete, stale or inconsistent; inspect the original observations and revision');
+        return { ...expected, revisionId: row.id, revision: row.revision };
     }
     currentPublicationSummary(resourceId: string) {
         this.assertOpen();
         const current = this.projection(resourceId),
-            row = this.s.one('SELECT id FROM summary_revisions WHERE target_resource=? AND member_fingerprint=?', resourceId, current.memberFingerprint);
+            row = this.s.one('SELECT * FROM summary_revisions WHERE target_resource=? AND member_fingerprint=?', resourceId, current.memberFingerprint);
         if (!row)
             throw Error('No current local summary revision; prepare a local summary first');
-        return this.resolvePublication({ resourceId, revisionId: row.id });
+        return this.publicationSummary(current, row);
     }
     resolvePublication(input: {
         resourceId: string;
@@ -371,19 +537,18 @@ export class Contributions {
             row = this.s.one('SELECT * FROM summary_revisions WHERE id=? AND target_resource=?', input.revisionId, input.resourceId);
         if (!row)
             throw Error('Retained contribution summary revision missing');
-        const data = JSON.parse(row.data),
-            members = this.s.all('SELECT observation FROM summary_members WHERE revision=? ORDER BY observation', row.id).map(r => r.observation);
-        const bodyHash = sha256(data.body);
-        if (!data.complete || current.missing.length || !current.rows.length || row.member_fingerprint !== current.memberFingerprint ||
-            data.memberFingerprint !== current.memberFingerprint || jsonSha256(members) !== jsonSha256(current.selected) ||
-            data.payloadHash !== bodyHash || jsonSha256(data.target) !== jsonSha256(current.target.data.input))
-            throw Error('Contribution summary is incomplete/stale or immutable membership/bytes unavailable; prepare current revision');
+        return this.publicationSummary(current, row);
+    }
+    private publicationSummary(current: ReturnType<Contributions['projection']>, row: SummaryRevision) {
+        const data = this.retainedSummary(current, row);
+        if (!data.complete)
+            throw Error('Contribution summary is incomplete; inspect missing observations and prepare a current revision');
         const r = current.target;
         return {
             resourceId: r.id, revisionId: row.id, revision: row.revision,
             lineageKey: jsonSha256(['github.com', r.repository_id, r.repository_node, r.kind, r.resource_id, r.resource_node]),
             repository: r.data.input.repository, parent: { kind: r.kind as 'issue' | 'pull-request', number: r.number, nodeId: r.resource_node },
-            memberFingerprint: current.memberFingerprint, body: data.body as string, bodyHash
+            memberFingerprint: current.memberFingerprint, body: data.body, bodyHash: data.payloadHash
         };
     }
     prepare(input: {
@@ -392,25 +557,15 @@ export class Contributions {
     }) {
         this.assertOpen();
         return this.s.tx(() => {
-            const { target, selected, missing, rows, memberFingerprint } = this.projection(input.resourceId);
-            const latest = this.s.one('SELECT * FROM summary_revisions WHERE target_resource=? ORDER BY revision DESC LIMIT 1', target.id);
+            const current = this.projection(input.resourceId);
+            const { target, selected, memberFingerprint } = current;
+            const latest = this.s.one('SELECT revision FROM summary_revisions WHERE target_resource=? ORDER BY revision DESC LIMIT 1', target.id);
             if (input.expectedRevision !== undefined && input.expectedRevision !== (latest?.revision ?? 0))
                 throw Error('Summary revision changed');
             const existing = this.s.one('SELECT * FROM summary_revisions WHERE target_resource=? AND member_fingerprint=?', target.id, memberFingerprint);
             if (existing)
-                return { ...JSON.parse(existing.data), revisionId: existing.id, revision: existing.revision };
-            const revision = (latest?.revision ?? 0) + 1,
-                id = randomUUID(),
-                body = rows.length
-                    ? `Tracked merge contribution summary revision ${revision}\n\n${rows.join('\n')}\n\nCoverage: tracked native observations only; no whole-workflow or historical authority certification.\n${missing.length
-                        ? 'Incomplete: ' + missing.join('; ')
-                        : 'All declared facets observed within the native endpoint scope.'}`
-                    : 'No merged tracked contributions observed; not a completion record.';
-            const data = {
-                resourceId: target.id, target: target.data.input, memberFingerprint, body,
-                payloadHash: sha256(body), complete: rows.length > 0 && missing.length === 0, missing,
-                contributionCount: rows.filter(v => v.startsWith('PR #')).length, publication: 'not-prepared'
-            };
+                return this.retainedSummary(current, existing);
+            const revision = (latest?.revision ?? 0) + 1, id = randomUUID(), data = current.render(revision);
             this.s.run('INSERT INTO summary_revisions VALUES(?,?,?,?,?)', id, target.id, revision, memberFingerprint, JSON.stringify(data));
             for (const oid of selected)
                 this.s.run('INSERT INTO summary_members VALUES(?,?)', id, oid);
@@ -422,10 +577,14 @@ export class Contributions {
         if (!this.reader)
             throw Error('Configure contribution reader before running refresh');
         if (!this.timer) {
-            const refresh = () => {
-                if (!this.jobs.size && !this.stopped)
-                    void this.refresh().catch(() => {});
+            // A foreground read can select another credential without replacing this collector's authority.
+            const reader = this.reader;
+            const round = async () => {
+                // Keep the automatic round shorter than its one-minute cadence.
+                if (!this.activeReads && !this.stopped)
+                    await Promise.all(this.refreshJobs({ signal: githubReadSignal([], 15000) }, reader));
             };
+            const refresh = () => void round().catch(() => {});
             refresh();
             this.timer = setInterval(refresh, 60000);
         }
@@ -435,6 +594,6 @@ export class Contributions {
         if (this.timer)
             clearInterval(this.timer);
         this.abort.abort();
-        await Promise.allSettled([...this.jobs.values()]);
+        if (this.activeReads) await Promise.allSettled(this.activeReads.jobs.values());
     }
 }

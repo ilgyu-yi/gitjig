@@ -65,7 +65,7 @@ test('one copy buffer preserves exact multi-chunk, short and empty spool bytes',
     const actual=await inspectSourceCapture(f.input,100,1024*1024,signal);
     for(const name of ['script','short','zero']){
         const destination=path.join(f.root,'spool-'+name);
-        await copySourceBlob(actual,actual.files.get(name),destination,signal,async()=>{},buffer);
+        await copySourceBlob(actual,actual.files.get(name),destination,signal,()=>{},buffer,'sha1');
         assert.deepEqual(await fs.readFile(destination),await fs.readFile(path.join(f.input.root,name)));
     }
 });

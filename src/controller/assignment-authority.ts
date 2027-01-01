@@ -1,5 +1,9 @@
+import { isOwnerRecoveryReason } from '../shared/delegation.js';
 import { runCensus, settledMergeHttpRun, settledRun, standardRunCleanup, unsettledLineageRun } from './run-census.js';
-import { originalGovernedAssignment as original, readAssignmentAuthority } from './assignment-recovery-history.js';
+import { originalGovernedAssignment as original, readAssignmentAuthority, retainedAssignmentMatches } from './assignment-recovery-history.js';
+import { failedFirstCapture, interruptedAssignmentCapture } from './change-request.js';
+import { interruptedRoleBeforeInput, protectionCorrection } from './assignment-interruption.js';
+import { captureGovernedAssignmentInput, governedAssignmentDelivery, governedInputSource } from './assignment-dispatch.js';
 import { validateRecoveredInheritedAssignment, contextAssignmentRecoveryScope } from './context-origin.js';
 import { randomUUID } from 'node:crypto';
 import type { Store } from './store.js';
@@ -246,7 +250,7 @@ export function recoverGovernedAssignment(h: {
     observedDirectionRevision: number;
     reason: string;
 }) {
-    if (typeof input.reason !== 'string' || !input.reason.trim() || Buffer.byteLength(input.reason) > 4096 ||
+    if (!isOwnerRecoveryReason(input.reason) ||
         !Number.isSafeInteger(input.expectedWorkEpoch) || input.expectedWorkEpoch < 1 || !Number.isSafeInteger(input.observedDirectionRevision) ||
         input.observedDirectionRevision < 0)
         throw Error('Explicit original assignment epoch, target direction and bounded reason required');
@@ -368,46 +372,21 @@ export function recoverGovernedAssignment(h: {
         };
     });
 }
-/** Ownership token for an asynchronous assignment tail; normal work capture may add work. */
-export function assignmentDispatchToken(store: Store, id: string) {
-    const operands = "json_object('authorityRecovery',json_extract(data,'$.authorityRecovery'),'cancellationSource',json_extract(data,'$.cancellationSource'),'reentryCount',COALESCE(json_array_length(data,'$.reentries'),0),'lastReentry',json_extract(data,'$.reentries[#-1]'),'modelBinding',json_extract(data,'$.modelBinding'),'inputId',json_extract(data,'$.inputId'),'instructionsSource',json_extract(data,'$.instructionsSource'))";
-    const row = store.one(`SELECT source_conversation,target,CASE WHEN json_valid(data) THEN ${boundedSqlText(operands, 65536)} ELSE NULL END AS operands FROM conversation_assignments WHERE id=?`,
-        id);
-    if (!row?.operands)
-        throw Error('Original bounded assignment dispatch unavailable');
-    return hash({ source: row.source_conversation, target: row.target, operands: object(row.operands) });
-}
-
-function governedInputSource(store: Store, inputId: string, sourceId: string) {
-    const input = store.one(`SELECT id,conversation,generation,work,source,state,mode,
-        ${boundedSqlText('text', 524288)} AS text,${boundedSqlText('data', 65536)} AS data FROM conversation_inputs WHERE id=?`, inputId ?? null);
-    const source = store.one(`SELECT id,conversation,${boundedSqlText('origin', 65536)} AS origin,
-        ${boundedSqlText('raw', 524288)} AS raw FROM sources WHERE id=?`, sourceId ?? null);
-    if (!input?.data || typeof input.text !== 'string' || !source?.origin || typeof source.raw !== 'string' || input.text !== source.raw)
-        throw Error('Original assignment delivery bytes unavailable');
-    return { input, source };
-}
-
-function governedAssignmentDelivery(store: Store, id: string) {
-    const assignment = store.one(`SELECT ${boundedSqlText('data', 65536)} AS data FROM conversation_assignments WHERE id=?`, id);
-    if (!assignment?.data) throw Error('Original bounded assignment input unavailable');
-    const data = object(assignment.data), entries = data.reentries ?? [];
-    if (!Array.isArray(entries) || entries.length > 64) throw Error('Original bounded assignment input unavailable');
-    const reentry = entries.at(-1), inputId = reentry ? reentry.inputId : data.inputId;
-    const sourceId = reentry ? reentry.source : data.instructionsSource;
-    return { dispatchToken: assignmentDispatchToken(store, id), ...governedInputSource(store, inputId, sourceId) };
-}
-
-/** Capture before asynchronous work capture; IDs alone do not bind delivered text. */
-export function captureGovernedAssignmentInput(store: Store, id: string) {
-    const delivery = governedAssignmentDelivery(store, id);
-    return Object.freeze({ dispatchToken: delivery.dispatchToken, fingerprint: hash(delivery) });
-}
+export { assignmentDispatchToken, captureGovernedAssignmentInput } from './assignment-dispatch.js';
 
 /** Acknowledge delivery to the owned workflow, not source fit or task success.
  * Initial capture and same-task reentry consume only their exact dispatch input.
  */
 export function consumeGovernedAssignmentInput(store: Store, id: string, workId: string, captured: ReturnType<typeof captureGovernedAssignmentInput>): void {
+    settleAssignmentInput(store, id, workId, captured, 'delivered');
+}
+
+export function retireFailedAssignmentInput(store: Store, id: string, workId: string, captured: ReturnType<typeof captureGovernedAssignmentInput>): void {
+    settleAssignmentInput(store, id, workId, captured, 'failed-capture');
+}
+
+function settleAssignmentInput(store: Store, id: string, workId: string, captured: ReturnType<typeof captureGovernedAssignmentInput>,
+    outcome: 'delivered' | 'failed-capture') {
     store.tx(() => {
         const refuse = (): never => { throw Error('Original governed assignment input changed before admission'); };
         const delivery = governedAssignmentDelivery(store, id);
@@ -417,7 +396,7 @@ export function consumeGovernedAssignmentInput(store: Store, id: string, workId:
         const target = assignment && store.one(`SELECT c.project,c.generation,s.work,s.direction,s.resource,s.archived,
             ${boundedSqlText('s.data', 65536)} AS data FROM conversations c JOIN conversation_state s ON s.conversation=c.id WHERE c.id=?`, assignment.target);
         if (!assignment?.data || assignment.work !== workId || !['QUEUED', 'RUNNING'].includes(assignment.state) ||
-            !work || ['CANCELLED', 'UNKNOWN', 'INTERRUPTED'].includes(work.state) || !target?.data || target.work !== workId ||
+            !work || ['CANCELLED', 'UNKNOWN'].includes(work.state) || !target?.data || target.work !== workId ||
             target.project !== work.project || target.archived || target.resource !== 'IDLE' || object(target.data).lifecycle?.deleted) refuse();
         const data = object(assignment.data), entries = data.reentries ?? [];
         if (data.operation !== 'change' || data.projectId !== work.project || !Array.isArray(entries) || entries.length > 64) refuse();
@@ -427,7 +406,15 @@ export function consumeGovernedAssignmentInput(store: Store, id: string, workId:
         if (!input?.data || !source?.origin || input.conversation !== assignment.target || source.conversation !== assignment.target ||
             input.source !== sourceId || input.generation !== target.generation || object(input.data).assignment !== id) refuse();
         const origin = object(source.origin);
+        if (Object.hasOwn(origin, 'protectionCorrection') || reentry && Object.hasOwn(reentry, 'protectionCorrection')) {
+            const current = protectionCorrection(store, id, workId, 'QUEUED');
+            if (!current || current.proof !== origin.protectionCorrection || current.source !== origin.protectionSource ||
+                origin.protectionCorrection !== reentry?.protectionCorrection || origin.protectionSource !== reentry?.protectionSource) refuse();
+        } else if (Object.hasOwn(origin, 'interruptedRunId') || reentry && Object.hasOwn(reentry, 'interruptedRunId')) {
+            if (origin.interruptedRunId !== reentry?.interruptedRunId || !interruptedRoleBeforeInput(store, id, workId, 'QUEUED')) refuse();
+        } else if (work.state === 'INTERRUPTED' && (!reentry || !interruptedAssignmentCapture(store, id, workId))) refuse();
         if (reentry) {
+            if (!retainedAssignmentMatches(store, id, workId, reentry.actor)) refuse();
             const direction = store.one(`SELECT revision,${boundedSqlText('data', 65536)} AS data FROM conversation_directions WHERE conversation=? AND source=?`,
                 assignment.target, sourceId);
             if (input.state !== 'DISPATCHED_WORKFLOW' || input.mode !== 'reentry' || input.work !== workId ||
@@ -448,6 +435,17 @@ export function consumeGovernedAssignmentInput(store: Store, id: string, workId:
             }
         } else if (input.state !== 'QUEUED' || input.mode !== 'idle' || origin.kind !== 'agent-assignment' || origin.event !== id ||
             !sameNativeIdentity(origin.actor, data.source) || target.direction !== data.observedTargetRevision) refuse();
+        if (outcome === 'failed-capture') {
+            const receipt = failedFirstCapture(store, workId, input.text);
+            if (receipt?.kind !== 'initial-capture-failed' || reentry || work.state !== 'ACTIVE' || !store.one(`SELECT 1 FROM change_state c JOIN works w ON w.id=c.work
+                WHERE c.work=? AND c.phase='BLOCKED' AND c.base IS NULL AND c.epoch=1 AND w.epoch=1 AND w.generation=1
+                    AND NOT EXISTS (SELECT 1 FROM runs WHERE work=c.work AND id<>?)
+                    AND NOT EXISTS (SELECT 1 FROM change_versions WHERE work=c.work AND kind='base')`, workId, receipt.runId)) refuse();
+            store.run("UPDATE conversation_inputs SET state='CONFLICTED',work=?,data=? WHERE id=?", workId,
+                JSON.stringify({ ...object(input.data), terminalAssignment: receipt }), inputId);
+            original(store, id, false);
+            return;
+        }
         store.run('UPDATE conversation_inputs SET state=?,work=?,data=? WHERE id=?', 'CONSUMED', workId,
             JSON.stringify({ ...object(input.data), governedWork: workId }), inputId);
         store.run('UPDATE conversation_assignments SET state=? WHERE id=?', 'RUNNING', id);

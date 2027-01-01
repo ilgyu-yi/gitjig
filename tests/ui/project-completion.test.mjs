@@ -34,6 +34,7 @@ test('actual split project terminal preserves quoted directory continuation and 
     const root = await temporaryDirectory('project-completion'), home = path.join(root, 'app'), project = path.join(root, 'project');
     for (const name of ['user', 'tmp', 'project', 'project/src', 'project/many', 'project/space dir', 'other', 'other/dest']) await fs.mkdir(path.join(root, name), { mode: 0o700 });
     await fs.writeFile(path.join(project, 'space dir/c.txt'), 'DIRECTORY_TEXT');
+    await fs.writeFile(path.join(project, '@agenda.txt'), 'EXPLICIT_FILE');
     await fs.writeFile(path.join(root, 'other/dest/목록 문서.txt'), 'OTHER_PROJECT');
     await fs.writeFile(path.join(project, 'src/한 글.txt'), 'TEXT'); await fs.writeFile(path.join(project, 'src/alpha name.txt'), 'TEXT');
     await Promise.all(Array.from({ length: 51 }, (_, i) => fs.writeFile(path.join(project, 'many/f' + String(i).padStart(2, '0')), 'TEXT')));
@@ -55,7 +56,8 @@ test('actual split project terminal preserves quoted directory continuation and 
         { wait: '한 글.txt', assertDraft: 'inspect @"src/한 글.txt" ', send: '\u0015inspect @"src/alpha old.txt" tail' + '\u001b[D'.repeat(13) + '\t' },
         { wait: 'alpha name.txt', assertDraft: 'inspect @"src/alpha name.txt" tail', send: '\u0005\u0015@space\t' },
         { wait: 'space dir/', assertDraft: '@"space dir/"', send: 'c\t' },
-        { wait: 'space dir/c.txt', assertDraft: '@"space dir/c.txt" ', send: '\u0005\u0015@src/absent\t' },
+        { wait: 'space dir/c.txt', assertDraft: '@"space dir/c.txt" ', send: '\u0005\u0015@"@ag\t' },
+        { wait: '@agenda.txt', assertDraft: '@"@agenda.txt" ', send: '\u0005\u0015@src/absent\t' },
         { wait: uiText('en','input.filesNoMatch'), assertDraft: '@src/absent', send:'\u0005\u0015@many/f\t' },
         { wait: uiText('en','input.filesBounded',{count:50}), assertDraft: '@many/f', queries: [{ sql: 'SELECT draft FROM conversation_views WHERE conversation=?', params: [second.conversationId], rows: [['SIBLING_KEEP']] }], send: '\u0007' },
         { wait: 'Commands · Ctrl+G, then a letter', send:'c' },
@@ -114,6 +116,34 @@ Controller.prototype.completeConversationFiles=async function(...args){
     const report=JSON.parse((await promisify(execFile)('/usr/bin/python3',['tests/ui/inspection-pty.py',config],{timeout:13000,maxBuffer:2**20})).stdout);
     assert.equal(report.exitCode,0);assert.equal(report.stages,steps.length);assert.equal(report.terminalRestored,true);
     passed=true;
+});
+
+test('completion follows the submitted draft mode across line breaks', async () => {
+    const reads = [];
+    const controller = {
+        inspectConversation: () => ({ projectId: 'P', generation: 0, draft: { revision: 0 } }),
+        async completeConversationFiles({ prefix }) {
+            reads.push(prefix);
+            return { paths: [{ path: 'agenda.txt', directory: false }], bounded: false };
+        },
+    };
+    const slash = new HostCommands([{ name: 'help', descriptionId: 'command.description.help', run: assert.fail }]).autocomplete;
+    const provider = projectAutocomplete({ controller, conversationId: 'C', slash, locale: () => 'en',
+        isCurrent: () => true, revision: () => 0, captureNotice: () => assert.fail });
+    const suggest = (lines, force) => provider.getSuggestions(lines, lines.length - 1, lines.at(-1).length,
+        { force, signal: new AbortController().signal });
+    for (const lines of [['!notes', '@ag'], [' ', '  !!notes', '@ag'], [' /help', '@ag'], ['/help', '/he'], ['!notes', '/he']]) {
+        for (const force of [false, true]) assert.equal(await suggest(lines, force), null);
+        assert.equal(provider.shouldTriggerFileCompletion(lines, lines.length - 1, 3), false);
+    }
+    assert.equal((await suggest(['/he'], false)).items[0].value, 'help');
+    assert.equal(await suggest(['describe', '/he'], false), null);
+    assert.deepEqual(reads, []);
+    for (const lines of [['describe', '@ag'], ['//literal @ag'], ['describe', '!note @ag']]) {
+        assert.equal(provider.shouldTriggerFileCompletion(lines, lines.length - 1, lines.at(-1).length), true);
+        assert.equal((await suggest(lines, false)).items[0].value, '@agenda.txt ');
+    }
+    assert.deepEqual(reads, ['ag', 'ag', 'ag']);
 });
 
 for (const locale of ['en','ko']) test('completion guidance distinguishes explicit references from passive typing in '+locale, async () => {

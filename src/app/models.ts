@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { ModelRuntime, resolveModelScopeWithDiagnostics } from '@earendil-works/pi-coding-agent';
 import { clampThinkingLevel, InMemoryModelsStore, type ModelThinkingLevel } from '@earendil-works/pi-ai';
 import type { Controller } from '../controller/controller.js';
+import type { IndependentConversationOptions } from '../controller/interaction-types.js';
 import type { ModelChoiceInput } from '../controller/model-choice.js';
 import type { PiModelSelection } from '../pi/session.js';
 import { resolveManagedModel } from '../pi/managed-provider.js';
@@ -22,6 +23,9 @@ type ManagedChoice = Extract<ModelChoiceInput, {
 const levels = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 const desiredRoleChoice = (baseline: WorkModelBaseline, role: ApplicationModelRole,
     preferences: Partial<Record<ApplicationModelRole, ManagedChoice>>) => preferences[role] ?? baseline.choice;
+function queuePreferences(settings: ReturnType<ApplicationSettings['retainedPreferences']>) {
+    return captureSessionPreferences({ steeringMode: settings.getSteeringMode(), followUpMode: settings.getFollowUpMode() })!;
+}
 /** One app-owned resolver for desired choices; credentials are resolved only at execution admission. */
 export class ApplicationModels {
     private readonly settings: ApplicationSettings;
@@ -34,13 +38,8 @@ export class ApplicationModels {
             resolveRole: request => this.resolveWorkRole(request),
             resolveBaseline: request => {
                 const baseline = captureWorkModelBaseline(request.baseline);
-                const project = request.kind === 'new' ? request.projectId : this.controller.inspectWork(request.workId).projectId;
-                const preferences = this.settings.manager(project ?? undefined);
-                return this.resolveDesiredChoice(baseline.choice,
-                    request.sessionPreferences ?? captureSessionPreferences({
-                        steeringMode: preferences.getSteeringMode(),
-                        followUpMode: preferences.getFollowUpMode()
-                    }));
+                const preferences = request.kind === 'new' ? this.settings.manager(request.projectId) : this.workPreferences(request.workId);
+                return this.resolveDesiredChoice(baseline.choice, request.sessionPreferences ?? queuePreferences(preferences));
             },
             resolveConversation: async (request) => {
                 const view = this.controller.inspectConversation(request.conversationId),
@@ -60,14 +59,17 @@ export class ApplicationModels {
         const choice = await this.choice(provider, modelId, explicit?.thinkingLevel, projectId);
         return captureWorkModelBaseline({ version: 1, revision: 1, choice, source: { kind: explicit ? 'explicit-app-entry' : 'application-default' } });
     }
+    private workPreferences(workId: string) {
+        const project = this.controller.getWorkProjectId(workId);
+        return this.settings.retainedPreferences(project ?? undefined);
+    }
     workOperation(workId: string): Extract<ChangeOperation, {
         applicationModel: object;
     }> {
         const baseline = this.controller.getWorkApplicationModelBaseline(workId);
         if (!baseline)
             throw Error('Work has no application baseline; keep its explicitly selected external model route');
-        const projectId = this.controller.inspectWork(workId).projectId, preferences = this.settings.manager(projectId ?? undefined);
-        const sessionPreferences = captureSessionPreferences({ steeringMode: preferences.getSteeringMode(), followUpMode: preferences.getFollowUpMode() })!;
+        const sessionPreferences = queuePreferences(this.workPreferences(workId));
         // Desired selector only: the actual role callback resolves credentials at its own launch.
         return { workId, applicationModel: { version: 1, baselineRevision: baseline.revision }, sessionPreferences };
     }
@@ -101,12 +103,8 @@ export class ApplicationModels {
         if (!roles.includes(request.role))
             throw Error('Unknown application model role');
         const baseline = captureWorkModelBaseline(request.baseline), selected = desiredRoleChoice(baseline, request.role, this.rolePreferences());
-        const project = this.controller.inspectWork(request.workId).projectId, preferences = this.settings.manager(project ?? undefined);
-        const queue = request.sessionPreferences ?? captureSessionPreferences({
-            steeringMode: preferences.getSteeringMode(),
-            followUpMode: preferences.getFollowUpMode()
-        });
-        return this.resolveDesiredChoice(selected, queue);
+        const preferences = this.workPreferences(request.workId);
+        return this.resolveDesiredChoice(selected, request.sessionPreferences ?? queuePreferences(preferences));
     }
     private async catalogue() {
         this.controller.applicationHome();
@@ -211,21 +209,21 @@ export class ApplicationModels {
         (await this.prepareChoiceGuard(choice))();
         return choice;
     }
-    async newConversation(options: {
-        projectId?: string | null;
+    async newConversation(options: IndependentConversationOptions & {
         choice?: ManagedChoice;
     } = {}, validate?: () => void) {
-        const preferences = this.settings.manager(options.projectId ?? undefined);
+        const { projectId, initialDraft } = options;
+        const preferences = this.settings.manager(projectId ?? undefined);
         const provider = preferences.getDefaultProvider(), model = preferences.getDefaultModel();
         // Capture preferences before creating. A missing/stale default leaves an explicit unbound conversation.
         let choice: ModelChoiceInput = { kind: 'unbound', reason: 'Choose a model with /model before sending input' };
         if (options.choice)
-            choice = await this.choice(options.choice.provider, options.choice.modelId, options.choice.thinkingLevel, options.projectId ?? undefined);
+            choice = await this.choice(options.choice.provider, options.choice.modelId, options.choice.thinkingLevel, projectId ?? undefined);
         else if (provider && model) {
             try {
                 const catalogue = await this.catalogue();
                 choice = catalogue.models.some(entry => entry.provider === provider && entry.id === model)
-                    ? await this.choice(provider, model, undefined, options.projectId ?? undefined)
+                    ? await this.choice(provider, model, undefined, projectId ?? undefined)
                     :
                     { kind: 'unbound', reason: 'Saved default model is unavailable; select an application catalogue model' };
             }
@@ -237,8 +235,10 @@ export class ApplicationModels {
             }
         }
         validate?.();
-        return this.controller.createApplicationConversation({ ...(options.projectId === undefined ? {} : { projectId: options.projectId }), choice },
-            validate);
+        return this.controller.createApplicationConversation({
+            ...(projectId === undefined ? {} : { projectId }),
+            ...(initialDraft === undefined ? {} : { initialDraft }), choice
+        }, validate);
     }
     async select(input: {
         conversationId: string;
@@ -263,8 +263,7 @@ export class ApplicationModels {
         if (choice.kind !== 'managed')
             throw new Error(choice.kind === 'unbound' ? choice.reason : 'Conversation requires its explicitly selected external runtime profile');
         const settings = this.settings.manager(view.projectId ?? undefined);
-        const sessionPreferences = captureSessionPreferences({ steeringMode: settings.getSteeringMode(), followUpMode: settings.getFollowUpMode() })!;
-        const selected = await this.resolveDesiredChoice(choice, sessionPreferences);
+        const selected = await this.resolveDesiredChoice(choice, queuePreferences(settings));
         const current = this.controller.inspectConversation(conversationId);
         if (this.controller.getConversationModelChoice(conversationId).revision !== choice.revision || current.generation !== view.generation ||
             current.projectId !== view.projectId || current.deleted || current.archived)

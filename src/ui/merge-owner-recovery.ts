@@ -1,3 +1,4 @@
+import { isOwnerRecoveryReason } from '../shared/delegation.js';
 import { uiText, type UiLocale } from './i18n.js';
 import { openWorkRecovery, type RecoveryNavigation } from './recovery-navigation.js';
 import type { Controller } from '../controller/controller.js';
@@ -36,7 +37,7 @@ export async function recoverMergeAuthority(host: MergeOwnerRecoveryHost, c: Con
     fresh();
     if (reason === undefined)
         return false;
-    if (!reason.trim() || Buffer.byteLength(reason) > 4096)
+    if (!isOwnerRecoveryReason(reason))
         throw Error('Enter a bounded owner ' + action + ' reason');
     const scope = mode === 'renew'
         ? 'Renew this same work-only ordinary merge grant for the revived original work epoch. Preserve issuer, target, notification policy, finite limit and cumulative usage. Existing originals retain their old authority until separately reauthorized. No work, operation, model call, execution spend, native request, preparation or send.'

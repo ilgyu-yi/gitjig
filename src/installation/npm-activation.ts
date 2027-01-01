@@ -52,18 +52,31 @@ async function syncDirectory(file: string) {
     const handle = await fs.open(file, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
     try { await handle.sync(); } finally { await handle.close(); }
 }
-/** Flush only the fresh npm prefix; retained versions and caller files remain untouched. */
-async function syncVersion(root: string, assets: readonly Asset[]) {
-    for (const asset of assets) {
-        if (asset.kind !== 'file') continue;
-        const handle = await fs.open(path.join(root, asset.path), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-        try {
-            const stat = await handle.stat();
-            if (!stat.isFile() || stat.size !== asset.bytes) throw unavailable('Staged asset changed before flush');
-            await handle.sync();
-        } finally { await handle.close(); }
+async function syncFile(file: string, bytes: number) {
+    const flags = fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
+    const handle = await fs.open(file, flags);
+    try {
+        const stat = await handle.stat();
+        if (!stat.isFile() || stat.size !== bytes) throw unavailable('Staged asset changed before flush');
+        await handle.sync();
+    } finally {
+        await handle.close();
     }
-    for (const asset of [...assets].reverse()) if (asset.kind === 'directory') await syncDirectory(path.join(root, asset.path));
+}
+
+/** Flush only the fresh npm prefix. Keep directory ordering and the full recheck before activation. */
+async function syncVersion(root: string, assets: readonly Asset[]) {
+    const files = assets.filter(asset => asset.kind === 'file');
+    const batchSize = 4;
+    for (let start = 0; start < files.length; start += batchSize) {
+        // Join all open files even on failure before the caller can release the installation lock.
+        const batch = files.slice(start, start + batchSize);
+        const results = await Promise.allSettled(batch.map(file => syncFile(path.join(root, file.path), file.bytes)));
+        const failure = results.find(result => result.status === 'rejected');
+        if (failure) throw failure.reason;
+    }
+    for (const asset of [...assets].reverse())
+        if (asset.kind === 'directory') await syncDirectory(path.join(root, asset.path));
     await syncDirectory(root);
     await syncDirectory(path.dirname(root));
 }
